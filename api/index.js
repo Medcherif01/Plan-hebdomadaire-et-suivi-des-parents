@@ -5432,6 +5432,375 @@ app.get('/api/teacher-homeworks', async (req, res) => {
   }
 });
 
+// ============================================================================
+// NOTIFICATIONS ENSEIGNANTS : DEVOIRS DES ÉLÈVES EN ATTENTE D'ÉVALUATION
+// ============================================================================
+async function computePendingEvaluationsSummary(db, { teacher = '', tableTeacher = '', section = 'garcons', isAdminView = false } = {}) {
+  const cleanSectionReq = String(section || 'garcons').trim().toLowerCase();
+  const allowedSections = ['garcons', 'filles', 'primaire', 'maternelle', 'all'];
+  const effectiveSectionReq = allowedSections.includes(cleanSectionReq) ? cleanSectionReq : 'garcons';
+  const isAllSections = effectiveSectionReq === 'all';
+
+  const planQuery = isAllSections
+    ? {}
+    : { $or: [{ section: effectiveSectionReq }, { _id: new RegExp(`^${effectiveSectionReq}_`) }, { _id: effectiveSectionReq }] };
+  const evalQuery = isAllSections ? {} : { section: effectiveSectionReq };
+
+  const [allPlanDocs, subTeacherDocs, weeksConfigDoc, allUsers, allEvaluations] = await Promise.all([
+    db.collection('plans').find(planQuery).toArray(),
+    db.collection('class_subject_teachers').find(isAllSections ? {} : { section: effectiveSectionReq }).toArray(),
+    db.collection('school_weeks_config').find({}).toArray(),
+    db.collection('users').find({}).toArray().catch(() => []),
+    db.collection('evaluations').find(evalQuery).toArray()
+  ]);
+
+  const weeksMap = {};
+  (weeksConfigDoc || []).forEach(w => {
+    weeksMap[w.week] = {
+      title: w.title || `Semaine ${w.week}`,
+      titleAr: w.titleAr || `الأسبوع ${w.week}`,
+      start: w.start,
+      end: w.end
+    };
+  });
+
+  const norm = (s) => String(s || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const targetTeacher = String(teacher || '').trim();
+  const tableTeacherStr = String(tableTeacher || '').trim();
+  const tNormReq = norm(targetTeacher);
+  const tableNormReq = norm(tableTeacherStr);
+
+  const extraTeacherAliases = [];
+  (allUsers || []).forEach(u => {
+    const uName = String(u.username || '').trim();
+    const uTable = String(u.tableTeacherName || '').trim();
+    const uNorm = norm(uName);
+    const utNorm = norm(uTable);
+    if ((tNormReq && (uNorm === tNormReq || utNorm === tNormReq)) ||
+        (tableNormReq && (uNorm === tableNormReq || utNorm === tableNormReq))) {
+      if (uName) extraTeacherAliases.push(uName);
+      if (uTable) extraTeacherAliases.push(uTable);
+    }
+  });
+
+  const evalMap = new Set();
+  (allEvaluations || []).forEach(ev => {
+    if (ev.class && ev.date && ev.subject) {
+      const canonCls = typeof normalizeStudentClass === 'function' ? normalizeStudentClass(ev.class) : ev.class;
+      evalMap.add(`${norm(ev.class)}_${String(ev.date).trim()}_${norm(ev.subject)}`);
+      if (canonCls) evalMap.add(`${norm(canonCls)}_${String(ev.date).trim()}_${norm(ev.subject)}`);
+    }
+    if (ev.class && ev.date) {
+      const canonCls = typeof normalizeStudentClass === 'function' ? normalizeStudentClass(ev.class) : ev.class;
+      evalMap.add(`${norm(ev.class)}_${String(ev.date).trim()}`);
+      if (canonCls) evalMap.add(`${norm(canonCls)}_${String(ev.date).trim()}`);
+    }
+  });
+
+  const resolveRowSection = (docSectionRaw, rowClasse, rowEns) => {
+    const clsUpper = String(rowClasse || '').trim().toUpperCase();
+    const canonCls = (typeof normalizeStudentClass === 'function' ? normalizeStudentClass(rowClasse) : clsUpper).toUpperCase();
+    if (['PS', 'MS', 'GS'].includes(canonCls) || (typeof isMaternelleClassServer === 'function' && isMaternelleClassServer(rowClasse))) {
+      return 'maternelle';
+    }
+    if (['PP1', 'PP2', 'PP3', 'PP4', 'PP5'].includes(canonCls)) {
+      return 'primaire';
+    }
+    if (docSectionRaw && ['garcons', 'filles', 'primaire', 'maternelle'].includes(docSectionRaw)) {
+      if (docSectionRaw === 'maternelle' && canonCls && !['PS', 'MS', 'GS'].includes(canonCls)) {
+        return 'primaire';
+      }
+      return docSectionRaw;
+    }
+    if (rowEns) {
+      const ensLower = rowEns.toLowerCase();
+      if (typeof femaleTeachers !== 'undefined' && femaleTeachers.some(f => f.toLowerCase() === ensLower)) return 'filles';
+      if (typeof maternelleTeachers !== 'undefined' && maternelleTeachers.some(m => m.toLowerCase() === ensLower)) return 'maternelle';
+      if (typeof primaireTeachers !== 'undefined' && primaireTeachers.some(p => p.toLowerCase() === ensLower)) return 'primaire';
+    }
+    return 'garcons';
+  };
+
+  const todayIso = new Date().toISOString().split('T')[0];
+  const seenSlotKeys = new Set();
+  const pendingItems = [];
+  const teachersPendingMap = new Map();
+  let totalCount = 0;
+
+  (allPlanDocs || []).forEach(doc => {
+    const wNum = parseInt(doc.week || (doc._id && String(doc._id).includes('_') ? String(doc._id).split('_')[1] : doc._id), 10);
+    if (!wNum || isNaN(wNum)) return;
+
+    const rawDocSec = String(doc.section || (doc._id && String(doc._id).includes('_') ? String(doc._id).split('_')[0] : effectiveSectionReq)).trim().toLowerCase();
+    const rows = Array.isArray(doc.data) ? doc.data : (Array.isArray(doc.rowsData) ? doc.rowsData : []);
+    if (rows.length === 0) return;
+
+    rows.forEach(row => {
+      if (!row || typeof row !== 'object') return;
+      let rowEns = String(row[findKey(row, 'Enseignant')] || '').trim();
+      const rowDevoirs = String(row[findKey(row, 'Devoirs')] || '').trim();
+      const rowClasse = String(row[findKey(row, 'Classe')] || '').trim();
+      const rowMatiere = String(row[findKey(row, 'Matière')] || '').trim();
+
+      const effectiveSection = resolveRowSection(rawDocSec, rowClasse, rowEns);
+      if (!isAllSections && effectiveSection !== effectiveSectionReq) return;
+
+      if (!rowEns && rowClasse && rowMatiere && subTeacherDocs.length > 0) {
+        const linkedDoc = subTeacherDocs.find(d =>
+          d.enseignant && d.enseignant.trim() &&
+          (!d.section || d.section === effectiveSection) &&
+          ((typeof isClassMatchServer === 'function' && isClassMatchServer(d.classe, rowClasse)) || d.classe === 'all' || !d.classe) &&
+          (typeof isEquivalentSubjectServer === 'function' ? isEquivalentSubjectServer(d.matiere, rowMatiere) : norm(d.matiere) === norm(rowMatiere))
+        );
+        if (linkedDoc && linkedDoc.enseignant) rowEns = linkedDoc.enseignant.trim();
+      }
+      if (!rowEns) return;
+
+      if (!isAllSections && typeof isTeacherAllowedInSection === 'function' && !isTeacherAllowedInSection(rowEns, effectiveSection)) {
+        return;
+      }
+
+      const hasExplicitDevoir = Boolean(
+        rowDevoirs &&
+        rowDevoirs !== '-' &&
+        rowDevoirs !== '—' &&
+        rowDevoirs.toLowerCase() !== 'aucun' &&
+        rowDevoirs.toLowerCase() !== 'sans'
+      );
+      if (!hasExplicitDevoir) return;
+
+      const rowJour = String(row[findKey(row, 'Jour')] || '').trim();
+      const rowPeriode = String(row[findKey(row, 'Période')] || '').trim();
+      const canonRowCls = typeof normalizeStudentClass === 'function' ? normalizeStudentClass(rowClasse) : rowClasse;
+
+      const secWeeksCfg = (typeof sectionSpecificWeekDateRangesNode !== 'undefined' && sectionSpecificWeekDateRangesNode[effectiveSection]) || specificWeekDateRangesNode || {};
+      const wDates = weeksMap[wNum] || secWeeksCfg[wNum] || (specificWeekDateRangesNode && specificWeekDateRangesNode[wNum]) || { start: '', end: '', title: `Semaine ${wNum}`, titleAr: `الأسبوع ${wNum}` };
+      const weekStartDate = wDates.start ? new Date(wDates.start + 'T00:00:00Z') : null;
+
+      let exactDate = '';
+      let formattedDateFr = '';
+      const dayName = extractDayNameFromString(rowJour) || rowJour;
+      if (weekStartDate && dayName) {
+        const dObj = getDateForDayNameNode(weekStartDate, dayName);
+        if (dObj && !isNaN(dObj.getTime())) {
+          exactDate = dObj.toISOString().split('T')[0];
+          formattedDateFr = formatDateFrenchNode(dObj);
+        }
+      }
+      if (!exactDate && wDates.start) exactDate = wDates.start;
+
+      const slotKey = `${effectiveSection}_${wNum}_${norm(rowClasse)}_${norm(dayName || rowJour)}_${norm(rowPeriode)}_${norm(rowMatiere)}_${norm(rowEns)}`;
+      if (seenSlotKeys.has(slotKey)) return;
+      seenSlotKeys.add(slotKey);
+
+      const curWeekForSec = typeof getCurrentWeekNumber === 'function' ? (getCurrentWeekNumber(new Date(), effectiveSection) || 1) : 1;
+      // Ne notifier que pour les devoirs de la semaine actuelle ou des semaines passées (pas les devoirs futurs non encore distribués)
+      if (wNum > curWeekForSec) return;
+      if (exactDate && exactDate > todayIso && wNum >= curWeekForSec) {
+        // Devoir planifié plus tard dans la semaine : garder uniquement si c'est aujourd'hui ou déjà passé
+        return;
+      }
+
+      const evalKeyFull = `${norm(rowClasse)}_${exactDate}_${norm(rowMatiere)}`;
+      const evalKeyCanonFull = `${norm(canonRowCls)}_${exactDate}_${norm(rowMatiere)}`;
+      const evalKeyClassDate = `${norm(rowClasse)}_${exactDate}`;
+      const evalKeyCanonDate = `${norm(canonRowCls)}_${exactDate}`;
+      const isManuallyEvaluated = evalMap.has(evalKeyFull) || evalMap.has(evalKeyCanonFull) || evalMap.has(evalKeyClassDate) || evalMap.has(evalKeyCanonDate);
+      const isAutoValidated = !isManuallyEvaluated && isHomeworkAutoValidatedAfterTwoWeeks(exactDate, wNum, curWeekForSec);
+      const isEvaluated = isManuallyEvaluated || isAutoValidated;
+
+      const isTeacherMatch = isAdminView
+        ? true
+        : isRowMatchingTeacherExact(rowEns, targetTeacher, tableTeacherStr, extraTeacherAliases);
+
+      if (!isTeacherMatch) return;
+
+      totalCount += 1;
+      if (!isEvaluated) {
+        const item = {
+          week: wNum,
+          section: effectiveSection,
+          classe: canonRowCls || rowClasse,
+          matiere: rowMatiere || 'Matière',
+          jour: dayName || rowJour || 'Dimanche',
+          date: exactDate,
+          formattedDateFr: formattedDateFr || `${dayName || rowJour} (S${wNum})`,
+          devoir: rowDevoirs,
+          enseignant: rowEns
+        };
+        pendingItems.push(item);
+
+        if (!teachersPendingMap.has(rowEns)) {
+          teachersPendingMap.set(rowEns, { teacher: rowEns, count: 0, classes: new Set(), weeks: new Set() });
+        }
+        const entry = teachersPendingMap.get(rowEns);
+        entry.count += 1;
+        if (item.classe) entry.classes.add(item.classe);
+        entry.weeks.add(wNum);
+      }
+    });
+  });
+
+  pendingItems.sort((a, b) => {
+    if (b.week !== a.week) return b.week - a.week;
+    return String(b.date || '').localeCompare(String(a.date || ''));
+  });
+
+  const teachersSummary = Array.from(teachersPendingMap.values())
+    .map(entry => ({
+      teacher: entry.teacher,
+      count: entry.count,
+      classes: Array.from(entry.classes).sort(),
+      weeks: Array.from(entry.weeks).sort((a, b) => b - a)
+    }))
+    .sort((a, b) => b.count - a.count);
+
+  return {
+    pendingCount: pendingItems.length,
+    totalCount,
+    items: pendingItems.slice(0, 60),
+    teachersSummary
+  };
+}
+
+app.get('/api/teacher-pending-evaluations', async (req, res) => {
+  try {
+    const teacher = typeof req.query.teacher === 'string' ? req.query.teacher.trim() : '';
+    const tableTeacher = typeof req.query.tableTeacher === 'string' ? req.query.tableTeacher.trim() : '';
+    const section = typeof req.query.section === 'string' ? req.query.section.trim().toLowerCase() : 'garcons';
+    const isAdminFlag = req.query.isAdmin === 'true' || teacher.toLowerCase() === 'all';
+
+    if (!isAdminFlag && !teacher && !tableTeacher) {
+      return res.status(200).json({ success: true, pendingCount: 0, totalCount: 0, items: [], teachersSummary: [] });
+    }
+
+    const db = await connectToDatabase();
+    const summary = await computePendingEvaluationsSummary(db, {
+      teacher,
+      tableTeacher,
+      section,
+      isAdminView: isAdminFlag
+    });
+
+    res.status(200).json({ success: true, ...summary });
+  } catch (error) {
+    console.error('Erreur GET /api/teacher-pending-evaluations:', error);
+    res.status(500).json({ success: false, pendingCount: 0, items: [], teachersSummary: [], message: 'Erreur serveur.' });
+  }
+});
+
+app.post('/api/notify-pending-evaluations', async (req, res) => {
+  try {
+    const section = typeof req.body?.section === 'string' ? req.body.section.trim().toLowerCase() : 'garcons';
+    const targetTeacher = typeof req.body?.teacher === 'string' ? req.body.teacher.trim() : '';
+
+    const db = await connectToDatabase();
+    const summary = await computePendingEvaluationsSummary(db, {
+      teacher: targetTeacher,
+      section,
+      isAdminView: !targetTeacher
+    });
+
+    const teachersToNotify = summary.teachersSummary || [];
+    if (teachersToNotify.length === 0) {
+      return res.status(200).json({
+        success: true,
+        message: 'Tous les devoirs ont déjà été évalués. Aucun rappel à envoyer.',
+        notificationsSent: 0,
+        totalTeachers: 0
+      });
+    }
+
+    const [subsA, subsB] = await Promise.all([
+      db.collection('pushSubscriptions').find({}).toArray().catch(() => []),
+      db.collection('subscriptions').find({}).toArray().catch(() => [])
+    ]);
+    const allSubs = [...subsA, ...subsB];
+    const norm = (s) => String(s || '').trim().toLowerCase();
+
+    let notificationsSent = 0;
+    const results = [];
+
+    for (const tInfo of teachersToNotify) {
+      const tNorm = norm(tInfo.teacher);
+      const matchedSub = allSubs.find(sub => sub && sub.subscription && norm(sub.username) === tNorm);
+      const classesStr = (tInfo.classes || []).join(', ');
+      const lang = typeof getTeacherLanguage === 'function' ? getTeacherLanguage(tInfo.teacher) : 'fr';
+
+      let title = 'Rappel : Évaluation des devoirs';
+      let body = `Bonjour ${tInfo.teacher}, vous avez ${tInfo.count} devoir(s) d'élèves à évaluer (${classesStr}). Merci de compléter l'évaluation.`;
+      if (lang === 'ar') {
+        title = 'تذكير: تقييم واجبات الطلاب';
+        body = `مرحباً ${tInfo.teacher}، لديك ${tInfo.count} واجب(ات) للطلاب بانتظار التقييم (${classesStr}). يرجى التقييم.`;
+      } else if (lang === 'en') {
+        title = 'Reminder: Student Homework Evaluation';
+        body = `Hello ${tInfo.teacher}, you have ${tInfo.count} student homework(s) pending evaluation (${classesStr}).`;
+      }
+
+      if (matchedSub && matchedSub.subscription) {
+        const payload = JSON.stringify({
+          title,
+          body,
+          icon: '/logo-alkawthar.svg',
+          badge: '/logo-alkawthar.svg',
+          requireInteraction: true,
+          vibrate: [200, 100, 200],
+          tag: `hw-eval-reminder-${tNorm}-${Date.now()}`,
+          data: {
+            url: '/?tab=devoirs',
+            type: 'homework-evaluation-reminder',
+            teacher: tInfo.teacher,
+            pendingCount: tInfo.count,
+            playSound: true
+          }
+        });
+
+        try {
+          await webpush.sendNotification(matchedSub.subscription, payload);
+          notificationsSent++;
+          results.push({ teacher: tInfo.teacher, count: tInfo.count, status: 'sent' });
+        } catch (err) {
+          results.push({ teacher: tInfo.teacher, count: tInfo.count, status: 'error', error: err.message });
+          if (err.statusCode === 410) {
+            await db.collection('pushSubscriptions').deleteOne({ username: matchedSub.username }).catch(() => {});
+          }
+        }
+      } else {
+        results.push({ teacher: tInfo.teacher, count: tInfo.count, status: 'no_subscription' });
+      }
+    }
+
+    res.status(200).json({
+      success: true,
+      message: `${notificationsSent} notification(s) push envoyée(s) sur ${teachersToNotify.length} enseignant(s) ayant des devoirs à évaluer.`,
+      notificationsSent,
+      totalTeachers: teachersToNotify.length,
+      results
+    });
+  } catch (error) {
+    console.error('Erreur POST /api/notify-pending-evaluations:', error);
+    res.status(500).json({ success: false, message: 'Erreur lors de l\'envoi des rappels d\'évaluation.' });
+  }
+});
+
+app.get('/api/send-homework-eval-reminders', async (req, res) => {
+  try {
+    const section = typeof req.query.section === 'string' ? req.query.section.trim().toLowerCase() : 'all';
+    req.body = { section };
+    const db = await connectToDatabase();
+    const summary = await computePendingEvaluationsSummary(db, { section, isAdminView: true });
+    res.status(200).json({
+      success: true,
+      pendingCount: summary.pendingCount,
+      teachersWithPending: summary.teachersSummary.length,
+      teachersSummary: summary.teachersSummary
+    });
+  } catch (error) {
+    console.error('Erreur GET /api/send-homework-eval-reminders:', error);
+    res.status(500).json({ success: false, message: 'Erreur serveur.' });
+  }
+});
+
 app.get('/api/evaluations', async (req, res) => {
   try {
     const { class: className, student: studentQueryParam, studentName: studentNameQueryParam, date: dateQuery, week, directDate, section = 'garcons' } = req.query;
@@ -7357,6 +7726,7 @@ app.get('/api/plans/:week', async (req, res) => {
           planData: finalSectionData, 
           classNotes: planDocument.classNotes || {},
           classNotesPhotos: planDocument.classNotesPhotos || {},
+          classNotesEnabled: planDocument.classNotesEnabled || {},
           availableWeeklyPlans: availableWeeklyPlans,
           isPublishedToParents: isPublishedToParents,
           specialDays: specialDays || []
@@ -7433,7 +7803,7 @@ app.get('/api/plans/:week', async (req, res) => {
           }];
         }
       });
-      res.status(200).json({ planData: defaultEmptyData, classNotes: {}, classNotesPhotos: {}, availableWeeklyPlans: [], isPublishedToParents, specialDays: specialDays || [] });
+      res.status(200).json({ planData: defaultEmptyData, classNotes: {}, classNotesPhotos: {}, classNotesEnabled: {}, availableWeeklyPlans: [], isPublishedToParents, specialDays: specialDays || [] });
     }
   } catch (error) {
     console.error('Erreur MongoDB /plans/:week:', error);
@@ -7747,33 +8117,125 @@ app.post('/api/save-multiple-weeks', async (req, res) => {
 
 app.post('/api/save-notes', async (req, res) => {
   const weekNumber = parseInt(req.body.week, 10);
-  const { classe, notes, photoUrl = '', notesPhoto = '', section = 'garcons' } = req.body;
-  if (isNaN(weekNumber) || !classe) return res.status(400).json({ message: 'Données invalides.' });
+  const {
+    classe,
+    notes,
+    photoUrl = '',
+    notesPhoto = '',
+    section = 'garcons',
+    applyNote = true,
+    applyScope = 'single',
+    targetClasses = []
+  } = req.body;
+
+  const cleanSection = typeof section === 'string' ? section.trim().toLowerCase() : 'garcons';
+  const scope = ['single', 'all', 'selected'].includes(applyScope) ? applyScope : 'single';
+  const isNoteApplied = applyNote !== false;
+
+  if (isNaN(weekNumber)) return res.status(400).json({ message: 'Semaine invalide.' });
+  if (scope === 'single' && (!classe || typeof classe !== 'string')) {
+    return res.status(400).json({ message: 'Classe requise.' });
+  }
+
+  const sanitizeClassKey = (c) => {
+    if (typeof c !== 'string') return '';
+    const trimmed = c.trim();
+    if (!trimmed || trimmed.includes('$') || trimmed.includes('.')) return '';
+    return trimmed;
+  };
+
   try {
     const db = await connectToDatabase();
-    const docId = `${section}_${weekNumber}`;
+    const docId = `${cleanSection}_${weekNumber}`;
     const existingDoc = await db.collection('plans').findOne({ _id: docId });
-    const existingNote = (existingDoc && existingDoc.classNotes && existingDoc.classNotes[classe]) ? existingDoc.classNotes[classe] : '';
-    const existingPhoto = (existingDoc && existingDoc.classNotesPhotos && existingDoc.classNotesPhotos[classe]) ? existingDoc.classNotesPhotos[classe] : '';
-    
-    // Si la nouvelle note est nulle/indéfinie, préserver l'existante
-    let finalNote = notes !== undefined && notes !== null ? String(notes) : existingNote;
-    let finalPhoto = (photoUrl || notesPhoto) !== undefined ? String(photoUrl || notesPhoto).trim() : existingPhoto;
+
+    // Déterminer la liste exacte des classes ciblées
+    let resolvedClasses = [];
+    if (scope === 'all') {
+      const classSet = new Set();
+      const defaultSecClasses = cleanSection === 'maternelle'
+        ? ['PS', 'MS', 'GS']
+        : (cleanSection === 'primaire'
+            ? ['PP1', 'PP2', 'PP3', 'PP4', 'PP5']
+            : ['PEI1', 'PEI2', 'PEI3', 'PEI4', 'PEI5', 'DP1', 'DP2']);
+      defaultSecClasses.forEach(c => classSet.add(c));
+      if (Array.isArray(targetClasses)) {
+        targetClasses.forEach(c => {
+          const s = sanitizeClassKey(c);
+          if (s) classSet.add(s);
+        });
+      }
+      if (existingDoc && Array.isArray(existingDoc.data)) {
+        existingDoc.data.forEach(r => {
+          const k = findKey(r, 'Classe');
+          const c = k ? sanitizeClassKey(String(r[k] || '')) : '';
+          if (c && (typeof isClassAllowedInSection !== 'function' || isClassAllowedInSection(c, cleanSection))) {
+            classSet.add(c);
+          }
+        });
+      }
+      const primaryClean = sanitizeClassKey(classe);
+      if (primaryClean) classSet.add(primaryClean);
+      resolvedClasses = Array.from(classSet);
+    } else if (scope === 'selected') {
+      const list = Array.isArray(targetClasses) ? targetClasses.map(sanitizeClassKey).filter(Boolean) : [];
+      if (list.length === 0) {
+        return res.status(400).json({ message: 'Veuillez sélectionner au moins une classe.' });
+      }
+      resolvedClasses = Array.from(new Set(list));
+    } else {
+      const singleClean = sanitizeClassKey(classe);
+      if (!singleClean) return res.status(400).json({ message: 'Nom de classe invalide.' });
+      resolvedClasses = [singleClean];
+    }
 
     const updateFields = {
       week: weekNumber,
-      section: section,
-      [`classNotes.${classe}`]: finalNote,
-      [`classNotesPhotos.${classe}`]: finalPhoto,
+      section: cleanSection,
       updatedAt: new Date()
     };
+
+    const rawNote = notes !== undefined && notes !== null ? String(notes) : null;
+    const rawPhoto = (photoUrl || notesPhoto) !== undefined ? String(photoUrl || notesPhoto).trim() : null;
+
+    const updatedClassNotes = { ...(existingDoc?.classNotes || {}) };
+    const updatedClassNotesPhotos = { ...(existingDoc?.classNotesPhotos || {}) };
+    const updatedClassNotesEnabled = { ...(existingDoc?.classNotesEnabled || {}) };
+
+    resolvedClasses.forEach(clsKey => {
+      const existingNote = (existingDoc && existingDoc.classNotes && existingDoc.classNotes[clsKey]) ? existingDoc.classNotes[clsKey] : '';
+      const existingPhoto = (existingDoc && existingDoc.classNotesPhotos && existingDoc.classNotesPhotos[clsKey]) ? existingDoc.classNotesPhotos[clsKey] : '';
+      const finalNote = rawNote !== null ? rawNote : existingNote;
+      const finalPhoto = rawPhoto !== null ? rawPhoto : existingPhoto;
+
+      updateFields[`classNotes.${clsKey}`] = finalNote;
+      updateFields[`classNotesPhotos.${clsKey}`] = finalPhoto;
+      updateFields[`classNotesEnabled.${clsKey}`] = isNoteApplied;
+
+      updatedClassNotes[clsKey] = finalNote;
+      updatedClassNotesPhotos[clsKey] = finalPhoto;
+      updatedClassNotesEnabled[clsKey] = isNoteApplied;
+    });
 
     await db.collection('plans').updateOne(
       { _id: docId },
       { $set: updateFields },
       { upsert: true }
     );
-    res.status(200).json({ message: 'Notes et photo enregistrées.', notes: finalNote, photoUrl: finalPhoto });
+
+    res.status(200).json({
+      message: isNoteApplied
+        ? `Note appliquée avec succès à ${resolvedClasses.length} classe(s).`
+        : `Note désactivée (non appliquée) pour ${resolvedClasses.length} classe(s).`,
+      appliedClasses: resolvedClasses,
+      applyNote: isNoteApplied,
+      applyScope: scope,
+      notes: rawNote !== null ? rawNote : '',
+      photoUrl: rawPhoto !== null ? rawPhoto : '',
+      classNotes: updatedClassNotes,
+      classNotesPhotos: updatedClassNotesPhotos,
+      classNotesEnabled: updatedClassNotesEnabled
+    });
   } catch (error) {
     console.error('Erreur MongoDB /save-notes:', error);
     res.status(500).json({ message: 'Erreur serveur.' });
@@ -11210,6 +11672,40 @@ app.post('/api/generate-word', async (req, res) => {
 	    }
 
 	    let classNotes = '';
+	    let isClassNoteDisabled = (req.body.noteEnabled === false);
+	    // Vérifier en base si la note de cette classe a été désactivée (non appliquée)
+	    if (!isClassNoteDisabled) {
+	      try {
+	        const checkPlanDocs = await db.collection('plans').find({
+	          $or: [
+	            { _id: `${section}_${weekNumber}` },
+	            { _id: `${section}_${String(weekNumber)}` },
+	            { week: weekNumber, section: section },
+	            { week: String(weekNumber), section: section }
+	          ]
+	        }).toArray();
+	        const normTargetDis = String(classe).toLowerCase().replace(/[\s\-_]+/g, '');
+	        for (const pDoc of checkPlanDocs) {
+	          const enabledMap = pDoc.classNotesEnabled;
+	          if (enabledMap && typeof enabledMap === 'object') {
+	            if (enabledMap[classe] === false) {
+	              isClassNoteDisabled = true;
+	              break;
+	            }
+	            for (const [k, v] of Object.entries(enabledMap)) {
+	              const normK = String(k).toLowerCase().replace(/[\s\-_]+/g, '');
+	              if (normK === normTargetDis && v === false) {
+	                isClassNoteDisabled = true;
+	                break;
+	              }
+	            }
+	            if (isClassNoteDisabled) break;
+	          }
+	        }
+	      } catch (e) {}
+	    }
+
+	    if (!isClassNoteDisabled) {
 	    // 1. Si `notes` a été fourni directement en chaîne
 	    if (typeof notes === 'string' && notes.trim() !== '') {
 	      classNotes = notes.trim();
@@ -11279,10 +11775,11 @@ app.post('/api/generate-word', async (req, res) => {
 	        console.warn('Erreur lecture weekly_notes:', ne.message);
 	      }
 	    }
+	    }
 
 	    // Récupérer la photo de la semaine associée aux remarques pour cette section strictement
-	    let classNotesPhoto = req.body.notesPhoto || req.body.photoUrl || '';
-	    if (!classNotesPhoto) {
+	    let classNotesPhoto = isClassNoteDisabled ? '' : (req.body.notesPhoto || req.body.photoUrl || '');
+	    if (!isClassNoteDisabled && !classNotesPhoto) {
 	      try {
 	        const planDocs = await db.collection('plans').find({
 	          $or: [
@@ -11510,7 +12007,12 @@ app.post('/api/generate-excel-workbook', async (req, res) => {
         return res.status(404).json({ message: `Aucune donnée pour la Semaine ${weekNumber} (${section}).` });
       }
       planData = planDocument.data;
-      classNotes = planDocument.classNotes || {};
+      const rawNotes = planDocument.classNotes || {};
+      const enabledMap = planDocument.classNotesEnabled || {};
+      classNotes = {};
+      Object.keys(rawNotes).forEach(k => {
+        if (enabledMap[k] !== false) classNotes[k] = rawNotes[k];
+      });
     }
 
     const finalHeaders = [ 'Enseignant', 'Jour', 'Période', 'Classe', 'Matière', 'Leçon', 'Travaux de classe', 'Support', 'Devoirs' ];

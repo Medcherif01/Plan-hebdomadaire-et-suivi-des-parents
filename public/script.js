@@ -14,6 +14,7 @@
         let weekStartDate = null;
         let weeklyClassNotes = {};
         let weeklyClassNotesPhotos = {};
+        let weeklyClassNotesEnabled = {};
         let alertTimeoutId = null;
         let incompleteTeachersInfo = {};
         let currentSortColumn = null;
@@ -3386,24 +3387,36 @@
             const sel = document.getElementById('notesClassSelector');
             const txt = document.getElementById('notesInput');
             const btn = document.getElementById('saveNotesBtn');
+            const cbBox = document.getElementById('notesTargetClassesCheckboxes');
             if (!sel) return;
+            const prevSelected = sel.value;
             sel.innerHTML = `<option value="">${t('select_class')}</option>`;
             const clsK = findHKey('Classe');
             const ensK = findHKey('Enseignant');
-            if (!clsK || !planData || planData.length === 0) {
-                if (txt) { txt.disabled = true; txt.placeholder = t('no_data'); }
-                if (btn) btn.disabled = true;
-                return;
+            const secFallbackClasses = currentSection === 'maternelle'
+                ? ['PS', 'MS', 'GS']
+                : (currentSection === 'primaire'
+                    ? ['PP1', 'PP2', 'PP3', 'PP4', 'PP5']
+                    : ['PEI1', 'PEI2', 'PEI3', 'PEI4', 'PEI5', 'DP1', 'DP2']);
+
+            let uniqueCls = [];
+            if (clsK && planData && planData.length > 0) {
+                let teacherData = planData;
+                const isTeacherOnly = loggedInUser && !isUserAdminOrSupervisor(loggedInUser, currentUserRole);
+                if (isTeacherOnly && ensK) {
+                    teacherData = planData.filter(i => {
+                        if (!i || !i[ensK]) return false;
+                        return isRowForLoggedInTeacher(i[ensK], loggedInUser, loggedInTeacherTable);
+                    });
+                }
+                uniqueCls = [...new Set(teacherData.map(i => i[clsK]).filter(Boolean))]
+                    .filter(c => (typeof isClassVisibleOnTable === 'function' ? isClassVisibleOnTable(c, currentSection) : true))
+                    .sort(compareClasses);
             }
-            let teacherData = planData;
-            const isTeacherOnly = loggedInUser && !isUserAdminOrSupervisor(loggedInUser, currentUserRole);
-            if (isTeacherOnly && ensK) {
-                teacherData = planData.filter(i => {
-                    if (!i || !i[ensK]) return false;
-                    return isRowForLoggedInTeacher(i[ensK], loggedInUser, loggedInTeacherTable);
-                });
+            if (uniqueCls.length === 0) {
+                uniqueCls = [...secFallbackClasses];
             }
-            const uniqueCls = [...new Set(teacherData.map(i => i[clsK]).filter(Boolean))].filter(c => (typeof isClassVisibleOnTable === 'function' ? isClassVisibleOnTable(c, currentSection) : true)).sort(compareClasses);
+
             uniqueCls.forEach(cls => {
                 const opt = document.createElement('option');
                 opt.value = cls;
@@ -3411,20 +3424,131 @@
                 opt.textContent = ar ? `${ar} (${cls})` : cls;
                 sel.appendChild(opt);
             });
-            if (txt) { txt.value = ''; txt.disabled = true; txt.placeholder = t('select_class_placeholder'); }
-            if (btn) btn.disabled = true;
+
+            if (prevSelected && uniqueCls.includes(prevSelected)) {
+                sel.value = prevSelected;
+            }
+
+            // Remplir les cases à cocher pour la sélection de classes choisies
+            if (cbBox) {
+                cbBox.innerHTML = uniqueCls.map(cls => {
+                    const ar = classTranslations[cls];
+                    const labelTxt = ar ? `${ar} (${cls})` : cls;
+                    const isEnabled = (typeof weeklyClassNotesEnabled === 'undefined' || weeklyClassNotesEnabled[cls] !== false);
+                    const hasNote = Boolean(weeklyClassNotes && weeklyClassNotes[cls] && String(weeklyClassNotes[cls]).trim() !== '');
+                    const statusDot = hasNote ? (isEnabled ? ' ✅' : ' 🚫') : '';
+                    return `
+                        <label style="display:inline-flex; align-items:center; gap:6px; background:#FFFFFF; border:1px solid #CBD5E1; border-radius:8px; padding:5px 10px; font-size:0.8rem; font-weight:700; color:#1E293B; cursor:pointer; margin:0;">
+                            <input type="checkbox" class="notes-target-class-cb" value="${escapeHtml(cls)}" onchange="updateNotesTargetClassesCount()" style="width:15px; height:15px; accent-color:#2563EB; cursor:pointer;">
+                            <span>${escapeHtml(labelTxt)}${statusDot}</span>
+                        </label>
+                    `;
+                }).join('');
+                updateNotesTargetClassesCount();
+            }
+
+            if (sel.value) {
+                displayClassNotes();
+            } else {
+                const activeScope = getSelectedNotesApplyScope();
+                if (activeScope === 'single') {
+                    if (txt) { txt.value = ''; txt.disabled = true; txt.placeholder = t('select_class_placeholder'); }
+                    if (btn) btn.disabled = true;
+                } else {
+                    onNotesApplySettingsChange();
+                }
+            }
         }
+
+        function getSelectedNotesApplyScope() {
+            const checked = document.querySelector('input[name="notesApplyScope"]:checked');
+            return checked ? checked.value : 'single';
+        }
+
+        function updateNotesTargetClassesCount() {
+            const countEl = document.getElementById('notesTargetClassesCount');
+            const cbs = document.querySelectorAll('.notes-target-class-cb:checked');
+            if (countEl) {
+                countEl.textContent = `${cbs.length} sélectionnée(s)`;
+            }
+        }
+        window.updateNotesTargetClassesCount = updateNotesTargetClassesCount;
+
+        function toggleAllNotesTargetClasses(checkedState) {
+            document.querySelectorAll('.notes-target-class-cb').forEach(cb => {
+                cb.checked = Boolean(checkedState);
+            });
+            updateNotesTargetClassesCount();
+        }
+        window.toggleAllNotesTargetClasses = toggleAllNotesTargetClasses;
+
+        function onNotesApplySettingsChange() {
+            const toggle = document.getElementById('notesApplyEnabledToggle');
+            const badge = document.getElementById('notesApplyStateBadge');
+            const targetBox = document.getElementById('notesTargetClassesBox');
+            const sel = document.getElementById('notesClassSelector');
+            const txt = document.getElementById('notesInput');
+            const btn = document.getElementById('saveNotesBtn');
+            const photoInput = document.getElementById('notesPhotoUrlInput');
+
+            const isApplied = toggle ? toggle.checked : true;
+            const scope = getSelectedNotesApplyScope();
+
+            if (badge) {
+                if (isApplied) {
+                    badge.textContent = 'Appliquée';
+                    badge.style.background = '#DCFCE7';
+                    badge.style.color = '#166534';
+                    badge.style.borderColor = '#86EFAC';
+                } else {
+                    badge.textContent = 'Non appliquée (masquée)';
+                    badge.style.background = '#FEE2E2';
+                    badge.style.color = '#991B1B';
+                    badge.style.borderColor = '#FECACA';
+                }
+            }
+
+            if (targetBox) {
+                targetBox.style.display = (scope === 'selected') ? 'block' : 'none';
+                if (scope === 'selected' && sel && sel.value) {
+                    const checkedNow = document.querySelectorAll('.notes-target-class-cb:checked');
+                    if (checkedNow.length === 0) {
+                        const matchCb = Array.from(document.querySelectorAll('.notes-target-class-cb')).find(cb => cb.value === sel.value);
+                        if (matchCb) matchCb.checked = true;
+                        updateNotesTargetClassesCount();
+                    }
+                }
+            }
+
+            // Permettre la saisie même sans classe sélectionnée si la portée est "Toutes les classes" ou "Classes choisies"
+            const canEdit = Boolean((sel && sel.value) || scope === 'all' || scope === 'selected');
+            if (txt) {
+                txt.disabled = !canEdit;
+                if (canEdit && (!sel || !sel.value)) {
+                    txt.placeholder = scope === 'all'
+                        ? 'Saisissez la note à appliquer à toutes les classes de cette section...'
+                        : 'Saisissez la note à appliquer aux classes cochées...';
+                }
+            }
+            if (photoInput) photoInput.disabled = !canEdit;
+            if (btn) btn.disabled = !canEdit;
+        }
+        window.onNotesApplySettingsChange = onNotesApplySettingsChange;
+
         function displayClassNotes() {
             const sel = document.getElementById('notesClassSelector');
             const txt = document.getElementById('notesInput');
             const btn = document.getElementById('saveNotesBtn');
             const photoInput = document.getElementById('notesPhotoUrlInput');
+            const toggle = document.getElementById('notesApplyEnabledToggle');
             const selCls = sel.value;
             if (selCls && weeklyClassNotes) {
                 const note = weeklyClassNotes[selCls];
+                const isEnabled = (typeof weeklyClassNotesEnabled === 'undefined' || weeklyClassNotesEnabled[selCls] !== false);
                 txt.value = note || '';
                 txt.disabled = false;
                 btn.disabled = false;
+                if (toggle) toggle.checked = isEnabled;
                 applyRTLToElement(txt, note || "");
                 const selText = sel.options[sel.selectedIndex].text;
                 txt.placeholder = t('notes_placeholder', { classText: selText });
@@ -3435,16 +3559,20 @@
                     previewNotesPhoto();
                 }
             } else {
-                txt.value = '';
-                txt.disabled = true;
-                btn.disabled = true;
-                txt.placeholder = selCls ? t('no_data') : t('select_class_placeholder');
-                if (photoInput) {
-                    photoInput.value = '';
-                    photoInput.disabled = true;
-                    previewNotesPhoto();
+                const scope = getSelectedNotesApplyScope();
+                if (scope === 'single') {
+                    txt.value = '';
+                    txt.disabled = true;
+                    btn.disabled = true;
+                    txt.placeholder = selCls ? t('no_data') : t('select_class_placeholder');
+                    if (photoInput) {
+                        photoInput.value = '';
+                        photoInput.disabled = true;
+                        previewNotesPhoto();
+                    }
                 }
             }
+            onNotesApplySettingsChange();
             document.getElementById('notes-save-status').textContent = '';
         }
 
@@ -3477,36 +3605,80 @@
         async function saveNotes() {
             const statusEl = document.getElementById('notes-save-status');
             const classSel = document.getElementById('notesClassSelector');
-            const selCls = classSel.value;
-            if (!selCls) { displayAlert("select_class", true); return; }
+            const selCls = classSel ? classSel.value : '';
+            const scope = getSelectedNotesApplyScope();
+            const toggle = document.getElementById('notesApplyEnabledToggle');
+            const applyNote = toggle ? toggle.checked : true;
+
+            let targetClasses = [];
+            if (scope === 'selected') {
+                targetClasses = Array.from(document.querySelectorAll('.notes-target-class-cb:checked')).map(cb => cb.value).filter(Boolean);
+                if (targetClasses.length === 0) {
+                    displayAlert('Veuillez cocher au moins une classe cible pour appliquer ou désactiver la note.', true);
+                    return;
+                }
+            } else if (scope === 'all') {
+                targetClasses = Array.from(document.querySelectorAll('.notes-target-class-cb')).map(cb => cb.value).filter(Boolean);
+            } else {
+                if (!selCls) { displayAlert("select_class", true); return; }
+                targetClasses = [selCls];
+            }
+
             if (!currentWeek) { displayAlert("please_select_week", true); return; }
             statusEl.textContent = t('saving');
             displayAlert('');
             setButtonLoading('saveNotesBtn', true, 'fas fa-save');
             const notesVal = document.getElementById('notesInput').value;
             const photoVal = document.getElementById('notesPhotoUrlInput')?.value?.trim() || '';
-            console.log(t('saving_notes_for', { class: selCls, week: currentWeek }));
             try {
                 const response = await fetch('/api/save-notes', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                         week: currentWeek,
-                        classe: selCls,
+                        classe: selCls || targetClasses[0] || '',
                         notes: notesVal,
                         photoUrl: photoVal,
-                        section: currentSection
+                        section: currentSection,
+                        applyNote: applyNote,
+                        applyScope: scope,
+                        targetClasses: targetClasses
                     })
                 });
                 const result = await response.json();
                 if (!response.ok) { throw new Error(result.message || `Erreur ${response.status}`); }
-                weeklyClassNotes[selCls] = notesVal;
-                if (typeof weeklyClassNotesPhotos !== 'undefined') {
-                    weeklyClassNotesPhotos[selCls] = photoVal;
+
+                const appliedList = Array.isArray(result.appliedClasses) && result.appliedClasses.length > 0 ? result.appliedClasses : targetClasses;
+                if (result.classNotes && typeof result.classNotes === 'object') {
+                    weeklyClassNotes = { ...weeklyClassNotes, ...result.classNotes };
+                } else {
+                    appliedList.forEach(c => { weeklyClassNotes[c] = notesVal; });
                 }
-                displayAlert('notes_saved_success', false, { class: selCls, week: currentWeek });
-                statusEl.textContent = t('saved');
-                setTimeout(() => { statusEl.textContent = ''; }, 3000);
+                if (result.classNotesPhotos && typeof result.classNotesPhotos === 'object') {
+                    weeklyClassNotesPhotos = { ...weeklyClassNotesPhotos, ...result.classNotesPhotos };
+                } else if (typeof weeklyClassNotesPhotos !== 'undefined') {
+                    appliedList.forEach(c => { weeklyClassNotesPhotos[c] = photoVal; });
+                }
+                if (result.classNotesEnabled && typeof result.classNotesEnabled === 'object') {
+                    weeklyClassNotesEnabled = { ...weeklyClassNotesEnabled, ...result.classNotesEnabled };
+                } else {
+                    appliedList.forEach(c => { weeklyClassNotesEnabled[c] = applyNote; });
+                }
+
+                // Rafraîchir les indicateurs des cases à cocher
+                populateNotesClassSelector();
+                if (selCls && classSel) classSel.value = selCls;
+                onNotesApplySettingsChange();
+
+                const scopeSummary = scope === 'all'
+                    ? `toutes les classes (${appliedList.join(', ')})`
+                    : (scope === 'selected' ? `${appliedList.length} classe(s) choisie(s) (${appliedList.join(', ')})` : selCls);
+                const msgText = applyNote
+                    ? `✅ Note appliquée et enregistrée pour ${scopeSummary} (Semaine ${currentWeek}).`
+                    : `🚫 Note désactivée (non appliquée) pour ${scopeSummary} (Semaine ${currentWeek}).`;
+                displayAlert(msgText, false);
+                statusEl.textContent = applyNote ? `Appliquée (${appliedList.length} classe(s))` : `Non appliquée (${appliedList.length} classe(s))`;
+                setTimeout(() => { statusEl.textContent = ''; }, 4000);
             } catch (error) {
                 console.error('Err saveNotes:', error);
                 displayAlert('error_saving_notes', true, { error: error.message });
@@ -3869,7 +4041,8 @@
             weekStartDate = null; 
             planData = []; 
             headers = []; 
-            weeklyClassNotes = {}; 
+            weeklyClassNotes = {};
+            weeklyClassNotesEnabled = {};
             const secCfg = getActiveSectionWeeksConfig(currentSection);
             const w = (secCfg && secCfg[weekNum]) || (weeksConfig && weeksConfig[weekNum]);
             const dates = (w && w.start && w.end) ? { start: w.start, end: w.end } : specificWeekDateRanges[weekNum];
@@ -3912,6 +4085,7 @@
                     primaryRows = fetched.planData || []; 
                     weeklyClassNotes = fetched.classNotes || {}; 
                     weeklyClassNotesPhotos = fetched.classNotesPhotos || {};
+                    weeklyClassNotesEnabled = fetched.classNotesEnabled || {};
                     window.availableWeeklyPlans = fetched.availableWeeklyPlans || [];
                 } 
 
@@ -4035,7 +4209,8 @@
                 displayAlert('error_loading_week', true, { week: week, error: e.message }); 
                 planData = []; 
                 headers = []; 
-                weeklyClassNotes = {}; 
+                weeklyClassNotes = {};
+                weeklyClassNotesEnabled = {};
                 createTableHeader(); 
                 populateFilterOptions(); 
                 populateNotesClassSelector(); 
@@ -6514,7 +6689,8 @@ function displayPlanTable(data) {
             for (let i = 0; i < total; i++) { 
                 const cl = clsGen[i]; 
                 const clData = dataCls[cl]; 
-                const clNote = weeklyClassNotes[cl] || ""; 
+                const isNoteActive = (typeof weeklyClassNotesEnabled === 'undefined' || weeklyClassNotesEnabled[cl] !== false);
+                const clNote = isNoteActive ? (weeklyClassNotes[cl] || "") : ""; 
                 updateProgressBar(Math.round(((i + 1) / total) * 100)); 
                 try { 
                     const effectiveWeek = (typeof getEffectiveWeekNumberForPlan === 'function')
@@ -6583,12 +6759,18 @@ function displayPlanTable(data) {
             updateProgressBar(10);
             let err = 0;
             try {
+                const activeNotesForExcel = {};
+                Object.keys(weeklyClassNotes || {}).forEach(k => {
+                    if (typeof weeklyClassNotesEnabled === 'undefined' || weeklyClassNotesEnabled[k] !== false) {
+                        activeNotesForExcel[k] = weeklyClassNotes[k];
+                    }
+                });
                 const payload = {
                     week: Number(currentWeek),
                     section: section,
                     classe: selClass || undefined,
                     data: dataToExport,
-                    notes: weeklyClassNotes
+                    notes: activeNotesForExcel
                 };
                 const r = await fetch('/api/generate-excel-workbook', {
                     method: 'POST',
@@ -6645,7 +6827,7 @@ function displayPlanTable(data) {
                 setButtonLoading('generateExcelBtn', false, 'fas fa-file-excel');
             }
         }
-        async function loadPlanForWeek() { const sel = document.getElementById('weekSelector'); if (sel) { const wk = sel.value; if (wk) { await fetchPlanData(wk); } else { currentWeek = null; planData = []; headers = []; weeklyClassNotes = {}; filteredAndSortedData = []; createTableHeader(); displayPlanTable([]); document.getElementById('weekDateRange').textContent = ""; updateActionButtonsState(false); populateFilterOptions(); populateNotesClassSelector(); checkAndDisplayIncompleteTeachers(); displayAlert(''); } } else { console.error("#weekSelector absent"); displayAlert("error_structure", true); } }
+        async function loadPlanForWeek() { const sel = document.getElementById('weekSelector'); if (sel) { const wk = sel.value; if (wk) { await fetchPlanData(wk); } else { currentWeek = null; planData = []; headers = []; weeklyClassNotes = {}; weeklyClassNotesEnabled = {}; filteredAndSortedData = []; createTableHeader(); displayPlanTable([]); document.getElementById('weekDateRange').textContent = ""; updateActionButtonsState(false); populateFilterOptions(); populateNotesClassSelector(); checkAndDisplayIncompleteTeachers(); displayAlert(''); } } else { console.error("#weekSelector absent"); displayAlert("error_structure", true); } }
         function applyLanguageSettings() { console.log(`Applying language: ${currentUserLanguage}`); document.documentElement.lang = currentUserLanguage; document.body.dir = (currentUserLanguage === 'ar') ? 'rtl' : 'ltr'; updateStaticUIElements(); if (currentWeek) { updateDynamicUIElements(); } else { document.getElementById('weekDateRange').textContent = ""; const initialTableMsg = document.getElementById('initial-table-message'); if (initialTableMsg) { initialTableMsg.textContent = t('select_week_to_display'); } else { const tBody = document.querySelector('#planTable tbody'); const colspanVal = document.querySelector('#planTable thead tr')?.querySelectorAll('th').length || 10; if (tBody) { tBody.innerHTML = `<tr id="initial-table-row"><td colspan="${colspanVal}" class="table-message">${t('select_week_to_display')}</td></tr>`; } } } if (document.getElementById('login-form').style.display !== 'none') { updateLoginUIElements(); } }
         function updateStaticUIElements() {
             if (isEnglishTeacherActive()) {
@@ -6988,6 +7170,7 @@ function displayPlanTable(data) {
             planData = [];
             headers = [];
             weeklyClassNotes = {};
+            weeklyClassNotesEnabled = {};
             filteredAndSortedData = [];
             document.getElementById('weekSelector').value = "";
             
@@ -7046,6 +7229,9 @@ function displayPlanTable(data) {
             }
             if (typeof checkTeacherUnreadMessagesNotification === 'function') {
                 checkTeacherUnreadMessagesNotification();
+            }
+            if (typeof checkTeacherPendingEvaluationsNotification === 'function') {
+                setTimeout(() => checkTeacherPendingEvaluationsNotification(true), 1200);
             }
         }
         
@@ -7138,6 +7324,9 @@ function displayPlanTable(data) {
             planData = [];
             headers = [];
             weeklyClassNotes = {};
+            weeklyClassNotesEnabled = {};
+            const evalToast = document.getElementById('teacherHwEvalToastBanner');
+            if (evalToast) evalToast.style.display = 'none';
             filteredAndSortedData = [];
             incompleteTeachersInfo = {};
             uploadedPlanData = null;
@@ -7652,6 +7841,9 @@ function canCurrentUserModifyStudentData() {
 
 function applyParentUIMode(enabled) {
     isParentMode = enabled;
+    if (document.body) {
+        document.body.classList.toggle('parent-mode-active', Boolean(enabled));
+    }
     
     const plansTabBtn = document.getElementById('tab-plans-btn');
     const gradesTabBtn = document.getElementById('tab-grades-btn');
@@ -8162,11 +8354,13 @@ async function loadParentWeeklyPlan() {
             }
         }
         
-        // Remarques Générales de la Classe & Photo de la Semaine
+        // Remarques Générales de la Classe & Photo de la Semaine (uniquement si la note est appliquée/activée)
         if (notesBox) {
-            const classNote = parentRawClassNotes[selectedClass];
-            const classPhoto = (data && data.classNotesPhotos && data.classNotesPhotos[selectedClass]) || '';
-            if ((classNote && classNote.trim() !== '') || classPhoto) {
+            const notesEnabledMap = (data && data.classNotesEnabled) || {};
+            const isNoteEnabledForClass = (notesEnabledMap[selectedClass] !== false);
+            const classNote = isNoteEnabledForClass ? parentRawClassNotes[selectedClass] : '';
+            const classPhoto = isNoteEnabledForClass ? ((data && data.classNotesPhotos && data.classNotesPhotos[selectedClass]) || '') : '';
+            if (isNoteEnabledForClass && ((classNote && classNote.trim() !== '') || classPhoto)) {
                 notesBox.style.display = 'block';
                 let photoHtml = '';
                 if (classPhoto) {
@@ -8178,9 +8372,9 @@ async function loadParentWeeklyPlan() {
                     `;
                 }
                 notesBox.innerHTML = `
-                    <div style="background:#FEF3C7; border-left:6px solid #D97706; padding:16px 20px; border-radius:12px; color:#78350F; font-weight:600; box-shadow:0 2px 8px rgba(0,0,0,0.04);">
+                    <div class="parent-class-note-card">
                         <div style="font-size:1.05rem; margin-bottom:6px; display:flex; align-items:center; gap:8px;">
-                            <i class="fas fa-sticky-note" style="color:#D97706;"></i> ${currentUserLanguage === 'ar' ? 'ملاحظات عامة للصف' : 'Remarques Générales de la Classe'} (${selectedClass}) :
+                            <i class="fas fa-sticky-note" style="color:#D97706;"></i> ${currentUserLanguage === 'ar' ? 'ملاحظات عامة للصف' : 'Remarques Générales de la Classe'} (${escapeHtml(selectedClass)}) :
                         </div>
                         ${classNote ? `<p style="margin:0; font-weight:400; font-size:0.95rem; white-space:pre-wrap;">${escapeHtml(classNote)}</p>` : ''}
                         ${photoHtml}
@@ -9325,24 +9519,79 @@ function renderStudentsGrid(students, className, section) {
             </button>
         ` : '';
         const subtitleBadgeText = `<i class="fas fa-graduation-cap" style="color:#3B82F6; margin-right:4px;"></i> ${escapeHtml(className)}`;
+        const viewCta = currentUserLanguage === 'ar' ? 'متابعة الواجبات ←' : 'Voir le suivi →';
         return `
-            <div class="student-card-item teacher-contact-card" onclick="openStudentDashboard('${escapedName}', '${className}')" style="animation-delay:${animDelay}s; position:relative; background:white; border-radius:20px; padding:22px 18px; text-align:center; cursor:pointer; box-shadow:0 4px 18px rgba(0,0,0,0.06); border:1.5px solid #E2E8F0; transition:all 0.28s ease; display:flex; flex-direction:column; align-items:center; justify-content:center; width:100%; max-width:220px; will-change:transform;">
+            <div class="student-card-item teacher-contact-card" data-student-name="${escapeHtml(safeName.toLowerCase())}" onclick="openStudentDashboard('${escapedName}', '${className}')" style="animation-delay:${animDelay}s; position:relative; background:white; border-radius:20px; padding:22px 18px; text-align:center; cursor:pointer; box-shadow:0 4px 18px rgba(0,0,0,0.06); border:1.5px solid #E2E8F0; transition:all 0.28s ease; display:flex; flex-direction:column; align-items:center; justify-content:center; width:100%; max-width:225px; will-change:transform;">
                 ${editBtnHtml}
-                <div style="position:relative; width:96px; height:96px; margin:0 auto 12px auto; overflow:hidden; border-radius:50%;">
+                <div class="parent-avatar-ring-wrap" style="position:relative; width:96px; height:96px; margin:0 auto 12px auto; overflow:hidden; border-radius:50%;">
                     <img src="${photoSrc}" loading="lazy" decoding="async" class="student-profile-avatar teacher-contact-photo" alt="${escapeHtml(safeName)}" onerror="this.onerror=null; this.src='${fallbackAvatar}';" style="width:96px; height:96px; border-radius:50%; object-fit:cover; border:3px solid ${borderColor}; background:#F8FAFC; display:block; margin:0 auto;">
                 </div>
-                <h4 style="margin:6px 0 6px 0; color:#1E1B4B; font-size:1.04rem; font-weight:800; line-height:1.3; text-align:center;">${escapeHtml(safeName)}</h4>
-                <span style="font-size:0.8rem; font-weight:700; color:#475569; background:#F1F5F9; padding:4px 12px; border-radius:999px; margin-top:2px; display:inline-flex; align-items:center;">${subtitleBadgeText}</span>
+                <h4 style="margin:6px 0 4px 0; color:#0F172A; font-size:1.03rem; font-weight:800; line-height:1.35; text-align:center;">${escapeHtml(safeName)}</h4>
+                <span class="student-card-class-meta">${subtitleBadgeText}</span>
+                <span class="student-card-cta-hint">${viewCta}</span>
             </div>
         `;
     }).join('');
+    // Réappliquer le filtre de recherche si présent
+    const searchInput = document.getElementById('parentStudentSearchInput');
+    if (searchInput && searchInput.value.trim() !== '') {
+        filterParentStudentsGrid(searchInput.value);
+    }
 }
+
+function filterParentStudentsGrid(rawQuery) {
+    const query = String(rawQuery || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const clearBtn = document.getElementById('parentStudentSearchClear');
+    if (clearBtn) clearBtn.style.display = query ? 'inline-flex' : 'none';
+    const grid = document.getElementById('students-grid');
+    if (!grid) return;
+    const cards = grid.querySelectorAll('.student-card-item');
+    let visibleCount = 0;
+    cards.forEach(card => {
+        const name = (card.getAttribute('data-student-name') || card.textContent || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        const match = !query || name.includes(query);
+        card.style.display = match ? 'flex' : 'none';
+        if (match) visibleCount++;
+    });
+    let emptyEl = document.getElementById('parentStudentSearchEmpty');
+    if (cards.length > 0 && visibleCount === 0) {
+        if (!emptyEl) {
+            emptyEl = document.createElement('div');
+            emptyEl.id = 'parentStudentSearchEmpty';
+            emptyEl.style.cssText = 'width:100%; text-align:center; padding:32px 20px; color:#64748B; font-weight:600; font-size:0.96rem;';
+            grid.appendChild(emptyEl);
+        }
+        emptyEl.textContent = currentUserLanguage === 'ar'
+            ? 'لم يتم العثور على أي طالب بهذا الاسم في هذا الفصل.'
+            : 'Aucun élève trouvé avec ce nom dans cette classe.';
+        emptyEl.style.display = 'block';
+    } else if (emptyEl) {
+        emptyEl.style.display = 'none';
+    }
+}
+window.filterParentStudentsGrid = filterParentStudentsGrid;
+
+function clearParentStudentSearch() {
+    const input = document.getElementById('parentStudentSearchInput');
+    if (input) {
+        input.value = '';
+        filterParentStudentsGrid('');
+        input.focus();
+    }
+}
+window.clearParentStudentSearch = clearParentStudentSearch;
 
 async function loadClassStudents(className, forceRefresh = false) {
     try {
         const section = currentSection || 'garcons';
         currentActiveClassName = className;
         const mySeq = ++activeClassFetchSeq;
+        const searchInput = document.getElementById('parentStudentSearchInput');
+        if (searchInput && searchInput.value) {
+            searchInput.value = '';
+            const clearBtn = document.getElementById('parentStudentSearchClear');
+            if (clearBtn) clearBtn.style.display = 'none';
+        }
 
         // Mettre à jour l'état actif des boutons de classe immédiatement
         const classBtns = document.querySelectorAll('#parent-class-buttons button');
@@ -13037,17 +13286,247 @@ async function checkParentUnreadMessagesNotification() {
 }
 
 setInterval(() => {
-    if (!document.hidden) checkTeacherUnreadMessagesNotification();
-}, 30000);
+    if (!document.hidden) {
+        checkTeacherUnreadMessagesNotification();
+        checkTeacherPendingEvaluationsNotification(false);
+    }
+}, 45000);
 setInterval(() => {
     if (!document.hidden) checkParentUnreadMessagesNotification();
 }, 30000);
 document.addEventListener('visibilitychange', () => {
     if (!document.hidden) {
         checkTeacherUnreadMessagesNotification();
+        checkTeacherPendingEvaluationsNotification(false);
         checkParentUnreadMessagesNotification();
     }
 });
+
+// ============================================================================
+// NOTIFICATIONS ENSEIGNANTS : RAPPEL D'ÉVALUATION DES DEVOIRS DES ÉLÈVES
+// ============================================================================
+let _teacherPendingEvalInFlight = false;
+let _lastTeacherPendingEvalData = { pendingCount: 0, items: [], teachersSummary: [] };
+
+async function checkTeacherPendingEvaluationsNotification(showToastOnLogin = false) {
+    if (_teacherPendingEvalInFlight) return;
+    try {
+        const isConnected = (typeof loggedInUser !== 'undefined' && loggedInUser);
+        const headerBtn = document.getElementById('teacherHeaderHwNotifBtn');
+        const headerBadge = document.getElementById('teacherHeaderHwNotifBadge');
+        const tabBadge = document.getElementById('tabDevoirsPendingBadge');
+
+        if (!isConnected || (typeof isParentMode !== 'undefined' && isParentMode)) {
+            if (headerBtn) headerBtn.style.display = 'none';
+            if (headerBadge) headerBadge.style.display = 'none';
+            if (tabBadge) tabBadge.style.display = 'none';
+            return;
+        }
+        if (document.hidden && !showToastOnLogin) return;
+
+        const isAdmin = (typeof isUserAdminOrSupervisor === 'function')
+            ? isUserAdminOrSupervisor(loggedInUser, currentUserRole)
+            : false;
+        const section = (typeof currentSection !== 'undefined' && currentSection) ? currentSection : 'garcons';
+        const teacherParam = isAdmin ? 'all' : (loggedInTeacherTable || loggedInUser || '');
+        const tableTeacherParam = isAdmin ? '' : (loggedInTeacherTable || '');
+
+        _teacherPendingEvalInFlight = true;
+        const url = `/api/teacher-pending-evaluations?teacher=${encodeURIComponent(teacherParam)}&tableTeacher=${encodeURIComponent(tableTeacherParam)}&section=${encodeURIComponent(section)}&isAdmin=${isAdmin ? 'true' : 'false'}`;
+        const res = await fetch(url, { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        _lastTeacherPendingEvalData = data || { pendingCount: 0, items: [], teachersSummary: [] };
+        const pendingCount = Number(_lastTeacherPendingEvalData.pendingCount || 0);
+
+        if (pendingCount > 0) {
+            if (headerBtn) headerBtn.style.display = 'inline-flex';
+            if (headerBadge) {
+                headerBadge.textContent = pendingCount > 99 ? '99+' : String(pendingCount);
+                headerBadge.style.display = 'inline-flex';
+            }
+            if (tabBadge) {
+                tabBadge.textContent = pendingCount > 99 ? '99+' : String(pendingCount);
+                tabBadge.style.display = 'inline-block';
+            }
+
+            // Afficher une notification toast conviviale au chargement (max 1 fois par session)
+            const sessionKey = `hw_eval_toast_shown_${loggedInUser}_${section}`;
+            if (showToastOnLogin && !sessionStorage.getItem(sessionKey)) {
+                sessionStorage.setItem(sessionKey, '1');
+                showTeacherHwEvalToast(pendingCount, isAdmin, _lastTeacherPendingEvalData);
+            }
+        } else {
+            if (headerBtn) headerBtn.style.display = isAdmin ? 'inline-flex' : 'none';
+            if (headerBadge) headerBadge.style.display = 'none';
+            if (tabBadge) tabBadge.style.display = 'none';
+        }
+    } catch (e) {
+        console.warn('checkTeacherPendingEvaluationsNotification:', e);
+    } finally {
+        _teacherPendingEvalInFlight = false;
+    }
+}
+window.checkTeacherPendingEvaluationsNotification = checkTeacherPendingEvaluationsNotification;
+
+function showTeacherHwEvalToast(pendingCount, isAdmin, data) {
+    const banner = document.getElementById('teacherHwEvalToastBanner');
+    const titleEl = document.getElementById('teacherHwEvalToastTitle');
+    const bodyEl = document.getElementById('teacherHwEvalToastBody');
+    if (!banner || !bodyEl) return;
+
+    const classesSet = new Set((data.items || []).map(i => i.classe).filter(Boolean));
+    const classesText = Array.from(classesSet).slice(0, 4).join(', ');
+    if (titleEl) {
+        titleEl.textContent = isAdmin
+            ? `${pendingCount} devoir(s) d'élèves à évaluer`
+            : `Rappel : ${pendingCount} devoir(s) à évaluer`;
+    }
+    bodyEl.textContent = isAdmin
+        ? `${(data.teachersSummary || []).length} enseignant(s) ont des devoirs d'élèves en attente d'évaluation (${classesText || 'section active'}).`
+        : `Vous avez ${pendingCount} devoir(s) d'élèves en attente d'évaluation${classesText ? ` (${classesText})` : ''}. Merci d'évaluer vos élèves.`;
+
+    banner.style.display = 'block';
+    if (window.NotificationManager && typeof window.NotificationManager.playSound === 'function') {
+        try { window.NotificationManager.playSound(); } catch (e) {}
+    }
+}
+
+function dismissTeacherHwEvalToast() {
+    const banner = document.getElementById('teacherHwEvalToastBanner');
+    if (banner) banner.style.display = 'none';
+}
+window.dismissTeacherHwEvalToast = dismissTeacherHwEvalToast;
+
+function goEvaluatePendingHomeworks(targetClass = '', targetWeek = '') {
+    dismissTeacherHwEvalToast();
+    if (typeof switchMainTab === 'function') {
+        switchMainTab('devoirs');
+    }
+    if (targetClass || targetWeek) {
+        setTimeout(() => {
+            if (typeof activeTeacherHwFilters !== 'undefined') {
+                if (targetClass) activeTeacherHwFilters.classe = targetClass;
+                if (targetWeek) activeTeacherHwFilters.week = String(targetWeek);
+                activeTeacherHwFilters.status = 'pending';
+            }
+            if (typeof renderTeacherHomeworksDashboard === 'function') {
+                renderTeacherHomeworksDashboard();
+            }
+        }, 450);
+    }
+}
+window.goEvaluatePendingHomeworks = goEvaluatePendingHomeworks;
+
+async function openTeacherHwNotifModal() {
+    const modal = document.getElementById('teacherHwNotifModal');
+    const body = document.getElementById('teacherHwNotifModalBody');
+    const adminBar = document.getElementById('teacherHwNotifAdminBar');
+    const adminSummary = document.getElementById('teacherHwNotifAdminSummary');
+    if (!modal || !body) return;
+
+    modal.style.display = 'block';
+    body.innerHTML = '<p style="text-align:center; color:#64748B; padding:28px;"><i class="fas fa-spinner fa-spin fa-lg" style="color:#D97706;"></i><br><br>Vérification des devoirs à évaluer...</p>';
+
+    await checkTeacherPendingEvaluationsNotification(false);
+    const data = _lastTeacherPendingEvalData || { pendingCount: 0, items: [], teachersSummary: [] };
+    const isAdmin = (typeof isUserAdminOrSupervisor === 'function')
+        ? isUserAdminOrSupervisor(loggedInUser, currentUserRole)
+        : false;
+
+    if (adminBar) {
+        if (isAdmin && (data.teachersSummary || []).length > 0) {
+            adminBar.style.display = 'flex';
+            if (adminSummary) {
+                adminSummary.textContent = `${data.teachersSummary.length} enseignant(s) concerné(s) · ${data.pendingCount} devoir(s) en attente`;
+            }
+        } else {
+            adminBar.style.display = 'none';
+        }
+    }
+
+    if (!data.items || data.items.length === 0) {
+        body.innerHTML = `
+            <div style="text-align:center; padding:36px 20px; color:#059669;">
+                <div style="width:62px; height:62px; border-radius:50%; background:#ECFDF5; display:flex; align-items:center; justify-content:center; margin:0 auto 14px auto; font-size:1.8rem;">
+                    <i class="fas fa-check-circle"></i>
+                </div>
+                <h4 style="margin:0 0 6px 0; color:#065F46; font-size:1.1rem;">Tous les devoirs sont évalués !</h4>
+                <p style="margin:0; color:#64748B; font-size:0.9rem;">Aucun devoir d'élève en attente d'évaluation pour le moment.</p>
+            </div>
+        `;
+        return;
+    }
+
+    let html = '';
+    if (isAdmin && data.teachersSummary && data.teachersSummary.length > 0) {
+        html += `<div style="margin-bottom:16px; display:flex; flex-wrap:wrap; gap:8px;">`;
+        data.teachersSummary.forEach(ts => {
+            html += `<span style="background:#FEF3C7; color:#92400E; border:1px solid #FDE68A; border-radius:10px; padding:5px 11px; font-size:0.8rem; font-weight:700;">${escapeHtml(ts.teacher)} (${ts.count})</span>`;
+        });
+        html += `</div>`;
+    }
+
+    html += '<div style="display:flex; flex-direction:column; gap:10px;">';
+    data.items.forEach(item => {
+        const safeClass = escapeHtml(item.classe || '').replace(/'/g, "\\'");
+        const safeWeek = escapeHtml(String(item.week || ''));
+        html += `
+            <div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:14px; padding:13px 16px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+                <div style="flex:1; min-width:220px;">
+                    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:4px;">
+                        <span style="font-weight:800; color:#0F172A; font-size:0.92rem;">${escapeHtml(item.matiere)}</span>
+                        <span style="color:#64748B; font-size:0.8rem;">·</span>
+                        <span style="font-weight:700; color:#1D4ED8; font-size:0.82rem;">${escapeHtml(item.classe)}</span>
+                        <span style="color:#64748B; font-size:0.8rem;">·</span>
+                        <span style="color:#475569; font-size:0.8rem; font-weight:600;">S${safeWeek} · ${escapeHtml(item.formattedDateFr || item.jour)}</span>
+                        ${isAdmin ? `<span style="color:#92400E; font-size:0.78rem; font-weight:700;">(${escapeHtml(item.enseignant)})</span>` : ''}
+                    </div>
+                    <div style="font-size:0.86rem; color:#334155; line-height:1.45;">${escapeHtml(item.devoir)}</div>
+                </div>
+                <button type="button" onclick="goEvaluatePendingHomeworks('${safeClass}', '${safeWeek}'); closeTeacherHwNotifModal();" style="background:#FFFBEB; color:#B45309; border:1.5px solid #FCD34D; border-radius:10px; padding:7px 14px; font-weight:700; font-size:0.82rem; cursor:pointer; white-space:nowrap;">
+                    Évaluer →
+                </button>
+            </div>
+        `;
+    });
+    html += '</div>';
+    body.innerHTML = html;
+}
+window.openTeacherHwNotifModal = openTeacherHwNotifModal;
+
+function closeTeacherHwNotifModal() {
+    const modal = document.getElementById('teacherHwNotifModal');
+    if (modal) modal.style.display = 'none';
+}
+window.closeTeacherHwNotifModal = closeTeacherHwNotifModal;
+
+async function sendPushPendingEvaluationReminders() {
+    const btn = document.getElementById('btnSendPushEvalReminders');
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> <span>Envoi en cours...</span>';
+    }
+    try {
+        const section = (typeof currentSection !== 'undefined' && currentSection) ? currentSection : 'garcons';
+        const res = await fetch('/api/notify-pending-evaluations', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ section })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.message || 'Erreur serveur');
+        displayAlert(data.message || 'Rappels envoyés aux enseignants.', false);
+    } catch (err) {
+        displayAlert(`Erreur envoi rappels : ${err.message}`, true);
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = '<i class="fas fa-paper-plane"></i> <span>Envoyer Rappel Push aux Enseignants</span>';
+        }
+    }
+}
+window.sendPushPendingEvaluationReminders = sendPushPendingEvaluationReminders;
 
 // ============================================================================
 // BOÎTE DE RÉCEPTION & DISCUSSION MESSENGER POUR LES PARENTS
@@ -15211,6 +15690,9 @@ async function submitCurrentHomeworkEvaluation() {
         closeTeacherEvalSheetModal();
         populateTeacherDropdowns();
         renderTeacherHomeworksDashboard();
+        if (typeof checkTeacherPendingEvaluationsNotification === 'function') {
+            checkTeacherPendingEvaluationsNotification(false);
+        }
 
         displayAlert("Évaluation enregistrée avec succès ! Le devoir est marqué en Vert et l'évaluation (Statut, Comportement /10, Participation /10, Commentaire) est visible dans l'Espace Parent.", false);
     } catch (e) {
@@ -16358,6 +16840,7 @@ async function downloadFullClassDesign(weekNum, className, theme, showPhotos, hi
             });
         }
 
+        const isNoteEnabledDesign = (typeof weeklyClassNotesEnabled === 'undefined' || weeklyClassNotesEnabled[className] !== false);
         const payload = {
             week: Number(weekNum),
             displayWeek: Number(effectiveWeek),
@@ -16366,8 +16849,9 @@ async function downloadFullClassDesign(weekNum, className, theme, showPhotos, hi
             theme: theme || 'indigo',
             showPhotos: showPhotos !== false,
             highlightHomework: highlightHomework !== false,
-            notes: activeNoteForClass || (weeklyClassNotes && weeklyClassNotes[className] ? weeklyClassNotes[className] : ''),
-            notesPhoto: activePhotoForClass,
+            noteEnabled: isNoteEnabledDesign,
+            notes: isNoteEnabledDesign ? (activeNoteForClass || (weeklyClassNotes && weeklyClassNotes[className] ? weeklyClassNotes[className] : '')) : '',
+            notesPhoto: isNoteEnabledDesign ? activePhotoForClass : '',
             isParent: isParent === true,
             data: targetClassRows.length > 0 ? targetClassRows : (fullPlanData.length > 0 ? fullPlanData : undefined)
         };
