@@ -6448,6 +6448,213 @@ app.get('/api/weekly-summary', async (req, res) => {
   }
 });
 
+// Résumé rapide pour les cartes élèves de l'Espace Parent (Étoiles actuelles, Tendance Excellent/Amélioration/Régression, Élève de la semaine)
+const studentsCardStatsCache = new Map();
+
+app.get('/api/students-cards-summary', async (req, res) => {
+  try {
+    const allowedSections = ['garcons', 'filles', 'primaire', 'maternelle'];
+    const rawSection = typeof req.query.section === 'string' ? req.query.section.trim().toLowerCase() : 'garcons';
+    const section = allowedSections.includes(rawSection) ? rawSection : 'garcons';
+    const rawClass = typeof req.query.class === 'string' ? req.query.class.trim() : (typeof req.query.classe === 'string' ? req.query.classe.trim() : '');
+    const canonicalClass = rawClass && rawClass !== 'all' ? (normalizeStudentClass(rawClass) || rawClass) : '';
+    const forceRefresh = req.query.force === 'true';
+
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+
+    const cacheKey = `${section}_${canonicalClass || 'all'}`;
+    const nowMs = Date.now();
+    if (!forceRefresh && studentsCardStatsCache.has(cacheKey)) {
+      const cached = studentsCardStatsCache.get(cacheKey);
+      if (cached && nowMs < cached.expiresAt) {
+        return res.status(200).json(cached.payload);
+      }
+      studentsCardStatsCache.delete(cacheKey);
+    }
+
+    const db = await connectToDatabase();
+    const authList = await getAuthoritativeStudents(db, section);
+
+    const evalSectionFilter = section === 'garcons'
+      ? { $or: [{ section: 'garcons' }, { section: { $exists: false } }] }
+      : { section: section };
+
+    const today = moment().startOf('day');
+    const weekStartStr = today.clone().day(0).format('YYYY-MM-DD');
+    const weekEndStr = today.clone().day(4).format('YYYY-MM-DD');
+
+    const [rawEvaluations, planDocs, dailyStarsDocs, manualSotwDocs, autoTop3] = await Promise.all([
+      db.collection('evaluations').find(evalSectionFilter).toArray().catch(() => []),
+      db.collection('plans').find({
+        $or: [{ section: section }, { _id: new RegExp(`^${section}_`) }, { _id: section }]
+      }).project({ week: 1, data: 1 }).toArray().catch(() => []),
+      db.collection('daily_stars').find(evalSectionFilter).toArray().catch(() => []),
+      db.collection('students_of_the_week').find({ section: section }).sort({ updatedAt: -1, createdAt: -1 }).limit(3).toArray().catch(() => []),
+      computeTop3StudentsOfWeekForSection(db, section, authList).catch(() => [])
+    ]);
+
+    // 1. Identifier les Élèves de la Semaine (Top 3 : auto + manuels, identique à /api/weekly-summary)
+    const sotwRankByNormName = new Map();
+    const sotwCombined = [];
+    const sotwSeen = new Set();
+    [...(autoTop3 || []), ...(manualSotwDocs || [])].forEach(item => {
+      const sName = String(item.name || item.studentName || '').trim();
+      const sCls = String(item.class || item.className || '').trim();
+      if (!sName) return;
+      const matched = matchAdminStudent(sName, sCls, authList);
+      const finalName = matched ? matched.name : sName;
+      const normKey = finalName.toLowerCase();
+      if (sotwSeen.has(normKey)) return;
+      if (sotwCombined.length < 3) {
+        sotwSeen.add(normKey);
+        const rank = sotwCombined.length + 1;
+        sotwCombined.push({ name: finalName, rank });
+        sotwRankByNormName.set(normKey, rank);
+      }
+    });
+
+    // 2. Agréger les étoiles depuis daily_stars (semaine en cours + total)
+    const weekDailyStarsMap = new Map();
+    const allDailyStarsMap = new Map();
+    (dailyStarsDocs || []).forEach(st => {
+      const matched = matchAdminStudent(st.studentName, st.className || st.class, authList);
+      const sName = (matched ? matched.name : (st.studentName || '')).trim();
+      if (!sName) return;
+      const normKey = sName.toLowerCase();
+      const earned = Number(st.earnedStar) || 0;
+      if (earned <= 0) return;
+      allDailyStarsMap.set(normKey, (allDailyStarsMap.get(normKey) || 0) + earned);
+      if (st.date && st.date >= weekStartStr && st.date <= weekEndStr) {
+        weekDailyStarsMap.set(normKey, (weekDailyStarsMap.get(normKey) || 0) + earned);
+      }
+    });
+
+    // 3. Agréger les évaluations (avec règle des 2 semaines) par élève pour le calcul d'étoiles & de tendance
+    const allEvaluations = buildTwoWeekAutoEvaluationsForSection(planDocs, rawEvaluations, authList, section);
+    const evalsByStudentMap = new Map();
+    const rawEvalsByStudentMap = new Map();
+
+    (rawEvaluations || []).forEach(ev => {
+      const matched = matchAdminStudent(ev.studentName, ev.class, authList);
+      const sName = (matched ? matched.name : (ev.studentName || '')).trim();
+      if (!sName) return;
+      const normKey = sName.toLowerCase();
+      if (!rawEvalsByStudentMap.has(normKey)) rawEvalsByStudentMap.set(normKey, []);
+      rawEvalsByStudentMap.get(normKey).push(ev);
+    });
+
+    (allEvaluations || []).forEach(ev => {
+      const matched = matchAdminStudent(ev.studentName, ev.class, authList);
+      const sName = (matched ? matched.name : (ev.studentName || '')).trim();
+      if (!sName) return;
+      const normKey = sName.toLowerCase();
+      if (!evalsByStudentMap.has(normKey)) evalsByStudentMap.set(normKey, []);
+      evalsByStudentMap.get(normKey).push(ev);
+    });
+
+    // Filtrer les élèves ciblés (classe demandée ou toute la section)
+    const targetStudents = canonicalClass
+      ? (authList || []).filter(s => {
+          const stCanon = normalizeStudentClass(s.class) || s.class;
+          return stCanon === canonicalClass || s.class === rawClass;
+        })
+      : (authList || []);
+
+    const scoreEval = (ev) => {
+      if (!ev || ev.status === 'Absent') return null;
+      const hwPct = ev.status === 'Fait' ? 100 : (ev.status === 'Partiellement Fait' ? 50 : 0);
+      const bVal = ev.behavior != null && !isNaN(Number(ev.behavior)) ? Number(ev.behavior) : 10;
+      const pVal = ev.participation != null && !isNaN(Number(ev.participation)) ? Number(ev.participation) : 10;
+      const cwPct = Math.min(100, Math.max(0, ((bVal + pVal) / 20) * 100));
+      return Math.round(hwPct * 0.40 + cwPct * 0.60);
+    };
+
+    const statsByStudent = {};
+
+    targetStudents.forEach(st => {
+      const cleanName = (st.name || '').trim();
+      if (!cleanName) return;
+      const normKey = cleanName.toLowerCase();
+
+      const stAllEvals = evalsByStudentMap.get(normKey) || [];
+      const stRawEvals = rawEvalsByStudentMap.get(normKey) || [];
+
+      // Étoiles actuelles : priorité aux daily_stars de la semaine, sinon étoiles évaluées de la semaine, sinon étoiles cumulées
+      const dailyWeekStars = weekDailyStarsMap.get(normKey) || 0;
+      const dailyAllStars = allDailyStarsMap.get(normKey) || 0;
+      const weekEvals = stAllEvals.filter(ev => ev.date && ev.date >= weekStartStr && ev.date <= weekEndStr);
+      const evalWeekStars = calculateStarsLegacy(weekEvals);
+      const evalTotalStars = calculateStarsLegacy(stAllEvals);
+      const currentStars = Math.max(dailyWeekStars, evalWeekStars, dailyAllStars > 0 ? dailyAllStars : evalTotalStars);
+
+      // Calcul de la tendance (Excellent / En amélioration / En régression) sur les évaluations triées par date
+      const sourceForTrend = stRawEvals.length > 0 ? stRawEvals : stAllEvals;
+      const scoredChrono = sourceForTrend
+        .map(ev => ({
+          date: String(ev.date || ev.updatedAt || ''),
+          score: scoreEval(ev)
+        }))
+        .filter(item => item.score !== null)
+        .sort((a, b) => a.date.localeCompare(b.date));
+
+      let trend = 'excellent';
+      let overallScore = 100;
+
+      if (scoredChrono.length >= 2) {
+        overallScore = Math.round(scoredChrono.reduce((acc, x) => acc + x.score, 0) / scoredChrono.length);
+        const splitIdx = Math.max(1, Math.floor(scoredChrono.length / 2));
+        const earlier = scoredChrono.slice(0, splitIdx);
+        const recent = scoredChrono.slice(splitIdx);
+        const earlierAvg = earlier.reduce((acc, x) => acc + x.score, 0) / earlier.length;
+        const recentAvg = recent.reduce((acc, x) => acc + x.score, 0) / recent.length;
+        const delta = recentAvg - earlierAvg;
+
+        if ((overallScore >= 85 && delta >= -4) || recentAvg >= 90) {
+          trend = 'excellent';
+        } else if (delta >= 4 || (overallScore >= 70 && delta >= 0)) {
+          trend = 'improving';
+        } else if (delta <= -4 || overallScore < 70) {
+          trend = 'regressing';
+        } else {
+          trend = overallScore >= 80 ? 'excellent' : 'improving';
+        }
+      } else if (scoredChrono.length === 1) {
+        overallScore = scoredChrono[0].score;
+        if (overallScore >= 85) trend = 'excellent';
+        else if (overallScore >= 65) trend = 'improving';
+        else trend = 'regressing';
+      }
+
+      const sotwRank = sotwRankByNormName.get(normKey) || null;
+
+      statsByStudent[normKey] = {
+        stars: currentStars,
+        weekStars: Math.max(dailyWeekStars, evalWeekStars),
+        trend,
+        overallScore,
+        isStudentOfTheWeek: sotwRank !== null,
+        sotwRank
+      };
+    });
+
+    const payload = {
+      section,
+      class: canonicalClass || 'all',
+      statsByStudent
+    };
+
+    if (studentsCardStatsCache.size > 60) {
+      studentsCardStatsCache.clear();
+    }
+    studentsCardStatsCache.set(cacheKey, { payload, expiresAt: nowMs + 20 * 1000 });
+
+    return res.status(200).json(payload);
+  } catch (error) {
+    console.error('Erreur GET /api/students-cards-summary:', error);
+    return res.status(500).json({ statsByStudent: {} });
+  }
+});
+
 app.get('/api/student-of-the-week', async (req, res) => {
   try {
     const { section = 'garcons' } = req.query;

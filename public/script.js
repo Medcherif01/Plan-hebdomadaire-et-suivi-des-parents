@@ -9475,12 +9475,17 @@ const studentsClientCache = new Map();
 let activeClassFetchSeq = 0;
 let currentActiveClassName = 'PEI1';
 
-function renderStudentsGrid(students, className, section) {
+const studentCardStatsCache = new Map();
+
+function renderStudentsGrid(students, className, section, statsByStudent = null) {
     const grid = document.getElementById('students-grid');
     if (!grid) return;
     
     const secLabel = section === 'garcons' ? 'Garçons 👦' : (section === 'filles' ? 'Filles 👧' : (section === 'maternelle' ? 'Maternelle 🧸🎨' : 'Primaire 🎒📚'));
     const borderColor = section === 'garcons' ? '#3B82F6' : (section === 'filles' ? '#EC4899' : (section === 'maternelle' ? '#F59E0B' : '#10B981'));
+    const isFilles = section === 'filles';
+    const cacheKey = `${section}_${className}`;
+    const resolvedStats = statsByStudent || studentCardStatsCache.get(cacheKey) || {};
     
     if (!students || students.length === 0) {
         grid.innerHTML = `
@@ -9506,6 +9511,7 @@ function renderStudentsGrid(students, className, section) {
     const fallbackAvatar = getStudentFallbackAvatar(section);
     grid.innerHTML = sortedStudents.map((s, idx) => {
         const safeName = (s.name || '').trim();
+        const normKey = safeName.toLowerCase();
         const photoSrc = (s.photo && s.photo.trim() !== '') ? s.photo : fallbackAvatar;
         const escapedName = escapeHtml(safeName).replace(/'/g, "\\'");
         const escapedId = escapeHtml(s._id || '').replace(/'/g, "\\'");
@@ -9518,16 +9524,70 @@ function renderStudentsGrid(students, className, section) {
                 <i class="fas fa-pen"></i>
             </button>
         ` : '';
+
+        const stStats = resolvedStats[normKey] || null;
+        const starsVal = stStats && typeof stStats.stars === 'number' ? stStats.stars : 0;
+        const trendKey = stStats && stStats.trend ? stStats.trend : 'excellent';
+        const isSotw = Boolean(stStats && stStats.isStudentOfTheWeek);
+
+        // Badge bilingue Élève de la semaine (uniquement si l'élève fait partie du top de la semaine)
+        const sotwHtml = isSotw ? `
+            <div class="student-card-sotw-banner" title="Élève de la semaine">
+                <i class="fas fa-trophy"></i>
+                <span>Élève de la semaine</span>
+                <span class="sotw-sep">•</span>
+                <span dir="rtl">${isFilles ? 'طالبة الأسبوع' : 'طالب الأسبوع'}</span>
+            </div>
+        ` : '';
+
+        // Nombre actuel d'étoiles sous la photo
+        const starsHtml = `
+            <div class="student-card-stars-row">
+                <i class="fas fa-star"></i>
+                <span><strong>${starsVal}</strong> ${starsVal > 1 ? 'étoiles' : 'étoile'}</span>
+                <span class="stars-sep">•</span>
+                <span dir="rtl"><strong>${starsVal}</strong> ${starsVal >= 3 && starsVal <= 10 ? 'نجوم' : 'نجمة'}</span>
+            </div>
+        `;
+
+        // État bilingue : En amélioration / En régression / Excellent
+        let trendClass = 'trend-excellent';
+        let trendIcon = 'fa-award';
+        let trendFr = 'Excellent';
+        let trendAr = isFilles ? 'متميزة' : 'متميز';
+        if (trendKey === 'improving') {
+            trendClass = 'trend-improving';
+            trendIcon = 'fa-chart-line';
+            trendFr = 'En amélioration';
+            trendAr = 'في تحسّن';
+        } else if (trendKey === 'regressing') {
+            trendClass = 'trend-regressing';
+            trendIcon = 'fa-arrow-down';
+            trendFr = 'En régression';
+            trendAr = 'في تراجع';
+        }
+        const trendHtml = `
+            <div class="student-card-trend-row ${trendClass}">
+                <i class="fas ${trendIcon}"></i>
+                <span>${trendFr}</span>
+                <span class="trend-sep">•</span>
+                <span dir="rtl">${trendAr}</span>
+            </div>
+        `;
+
         const subtitleBadgeText = `<i class="fas fa-graduation-cap" style="color:#3B82F6; margin-right:4px;"></i> ${escapeHtml(className)}`;
         const viewCta = currentUserLanguage === 'ar' ? 'متابعة الواجبات ←' : 'Voir le suivi →';
         return `
-            <div class="student-card-item teacher-contact-card" data-student-name="${escapeHtml(safeName.toLowerCase())}" onclick="openStudentDashboard('${escapedName}', '${className}')" style="animation-delay:${animDelay}s; position:relative; background:white; border-radius:20px; padding:22px 18px; text-align:center; cursor:pointer; box-shadow:0 4px 18px rgba(0,0,0,0.06); border:1.5px solid #E2E8F0; transition:all 0.28s ease; display:flex; flex-direction:column; align-items:center; justify-content:center; width:100%; max-width:225px; will-change:transform;">
+            <div class="student-card-item teacher-contact-card${isSotw ? ' is-sotw-card' : ''}" data-student-name="${escapeHtml(normKey)}" onclick="openStudentDashboard('${escapedName}', '${className}')" style="animation-delay:${animDelay}s; position:relative; background:white; border-radius:20px; padding:22px 16px 18px 16px; text-align:center; cursor:pointer; box-shadow:0 4px 18px rgba(0,0,0,0.06); border:1.5px solid #E2E8F0; transition:all 0.28s ease; display:flex; flex-direction:column; align-items:center; justify-content:center; width:100%; max-width:245px; will-change:transform;">
                 ${editBtnHtml}
-                <div class="parent-avatar-ring-wrap" style="position:relative; width:96px; height:96px; margin:0 auto 12px auto; overflow:hidden; border-radius:50%;">
-                    <img src="${photoSrc}" loading="lazy" decoding="async" class="student-profile-avatar teacher-contact-photo" alt="${escapeHtml(safeName)}" onerror="this.onerror=null; this.src='${fallbackAvatar}';" style="width:96px; height:96px; border-radius:50%; object-fit:cover; border:3px solid ${borderColor}; background:#F8FAFC; display:block; margin:0 auto;">
+                <div class="parent-avatar-ring-wrap${isSotw ? ' is-sotw-ring' : ''}" style="position:relative; width:96px; height:96px; margin:0 auto 10px auto; overflow:hidden; border-radius:50%;">
+                    <img src="${photoSrc}" loading="lazy" decoding="async" class="student-profile-avatar teacher-contact-photo" alt="${escapeHtml(safeName)}" onerror="this.onerror=null; this.src='${fallbackAvatar}';" style="width:96px; height:96px; border-radius:50%; object-fit:cover; border:3px solid ${isSotw ? '#F59E0B' : borderColor}; background:#F8FAFC; display:block; margin:0 auto;">
                 </div>
-                <h4 style="margin:6px 0 4px 0; color:#0F172A; font-size:1.03rem; font-weight:800; line-height:1.35; text-align:center;">${escapeHtml(safeName)}</h4>
+                ${sotwHtml}
+                <h4 style="margin:6px 0 4px 0; color:#0F172A; font-size:1.02rem; font-weight:800; line-height:1.32; text-align:center;">${escapeHtml(safeName)}</h4>
                 <span class="student-card-class-meta">${subtitleBadgeText}</span>
+                ${starsHtml}
+                ${trendHtml}
                 <span class="student-card-cta-hint">${viewCta}</span>
             </div>
         `;
@@ -9610,7 +9670,7 @@ async function loadClassStudents(className, forceRefresh = false) {
         // tout en effectuant un appel réseau frais en arrière-plan pour refléter les dernières modifications
         let hasRenderedCache = false;
         if (!forceRefresh && studentsClientCache.has(cacheKey)) {
-            renderStudentsGrid(studentsClientCache.get(cacheKey), className, section);
+            renderStudentsGrid(studentsClientCache.get(cacheKey), className, section, studentCardStatsCache.get(cacheKey) || null);
             hasRenderedCache = true;
         }
 
@@ -9619,19 +9679,38 @@ async function loadClassStudents(className, forceRefresh = false) {
             grid.innerHTML = '<div style="grid-column: 1/-1; text-align:center; padding:40px; color:#64748B; font-size:1rem;"><i class="fas fa-circle-notch fa-spin fa-2x" style="color:#3B82F6; margin-bottom:10px; display:block;"></i> Chargement des élèves...</div>';
         }
 
-        const res = await fetch(`/api/admin/students?class=${encodeURIComponent(className)}&section=${encodeURIComponent(section)}&_t=${Date.now()}`, {
-            cache: 'no-store',
-            headers: { 'Cache-Control': 'no-cache' }
-        });
+        const ts = Date.now();
+        const [studentsResult, statsResult] = await Promise.allSettled([
+            fetch(`/api/admin/students?class=${encodeURIComponent(className)}&section=${encodeURIComponent(section)}&_t=${ts}`, {
+                cache: 'no-store',
+                headers: { 'Cache-Control': 'no-cache' }
+            }).then(r => r.ok ? r.json() : null),
+            fetch(`/api/students-cards-summary?class=${encodeURIComponent(className)}&section=${encodeURIComponent(section)}${forceRefresh ? '&force=true' : ''}&_t=${ts}`, {
+                cache: 'no-store',
+                headers: { 'Cache-Control': 'no-cache' }
+            }).then(r => r.ok ? r.json() : null)
+        ]);
 
-        if (res.ok) {
-            const students = await res.json();
-            // Ignorer si une autre classe a été sélectionnée entre temps
-            if (mySeq !== activeClassFetchSeq || currentSection !== section || currentActiveClassName !== className) {
-                return;
-            }
+        // Ignorer si une autre classe a été sélectionnée entre temps
+        if (mySeq !== activeClassFetchSeq || currentSection !== section || currentActiveClassName !== className) {
+            return;
+        }
+
+        const students = (studentsResult.status === 'fulfilled' && Array.isArray(studentsResult.value))
+            ? studentsResult.value
+            : (studentsClientCache.get(cacheKey) || null);
+
+        const statsByStudent = (statsResult.status === 'fulfilled' && statsResult.value && statsResult.value.statsByStudent)
+            ? statsResult.value.statsByStudent
+            : (studentCardStatsCache.get(cacheKey) || {});
+
+        if (statsByStudent && Object.keys(statsByStudent).length > 0) {
+            studentCardStatsCache.set(cacheKey, statsByStudent);
+        }
+
+        if (students) {
             studentsClientCache.set(cacheKey, students);
-            renderStudentsGrid(students, className, section);
+            renderStudentsGrid(students, className, section, statsByStudent);
         }
     } catch (e) {
         console.error('Erreur loadClassStudents:', e);
@@ -10062,7 +10141,7 @@ async function openStudentDashboard(studentName, className) {
         }
         updateStudentBulletinLockIcon();
 
-        // Récupérer étoiles
+        // Récupérer étoiles (cohérent avec le résumé de carte élève)
         const starRes = await fetch(`/api/daily-stars?studentName=${encodeURIComponent(cleanName)}&className=${encodeURIComponent(className)}&section=${encodeURIComponent(section)}&week=true&_t=${Date.now()}`);
         let starCount = 0;
         if (starRes.ok) {
@@ -10070,6 +10149,11 @@ async function openStudentDashboard(studentName, className) {
             if (sData.stars && Array.isArray(sData.stars)) {
                 starCount = sData.stars.reduce((acc, curr) => acc + (curr.earnedStar || 0), 0);
             }
+        }
+        const cachedClassStats = studentCardStatsCache.get(`${section}_${className}`);
+        const cachedStudentStat = cachedClassStats ? cachedClassStats[cleanName.toLowerCase()] : null;
+        if (cachedStudentStat && typeof cachedStudentStat.stars === 'number' && cachedStudentStat.stars > starCount) {
+            starCount = cachedStudentStat.stars;
         }
         const starsCountEl = document.getElementById('student-stars-count');
         if (starsCountEl) starsCountEl.innerHTML = `<i class="fas fa-star"></i> ${starCount} Étoile(s)`;
@@ -10943,14 +11027,14 @@ async function loadStudentHomeworksForDate(studentName, className, dateStr, isDi
                                     <span><i class="fas fa-user-check"></i> ${isAr ? 'تقييم المعلم لهذا الواجب :' : 'Évaluation de l\'enseignant :'}</span>
                                     <span style="font-weight:800; color:${isEvaluatedByTeacher ? '#059669' : '#D97706'};">${statusIcon} ${escapeHtml(status)}</span>
                                 </div>
-                                <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; font-size:0.85rem;">
-                                    <div style="background:white; padding:7px 10px; border-radius:8px; border:1px solid #E2E8F0; display:flex; justify-content:space-between; align-items:center;">
-                                        <span style="color:#475569; font-weight:600;"><i class="fas fa-smile" style="color:#8B5CF6;"></i> ${isAr ? 'السلوك :' : 'Comportement :'}</span>
-                                        <strong style="color:#1E1B4B; font-size:0.92rem;">${bVal} / 10</strong>
+                                <div class="hw-eval-metrics-grid">
+                                    <div class="hw-eval-metric-box">
+                                        <span class="hw-eval-metric-label"><i class="fas fa-smile" style="color:#8B5CF6;"></i> ${isAr ? 'السلوك' : 'Comportement'}</span>
+                                        <strong class="hw-eval-metric-score">${bVal} <span class="hw-eval-metric-denom">/ 10</span></strong>
                                     </div>
-                                    <div style="background:white; padding:7px 10px; border-radius:8px; border:1px solid #E2E8F0; display:flex; justify-content:space-between; align-items:center;">
-                                        <span style="color:#475569; font-weight:600;"><i class="fas fa-hands-helping" style="color:#10B981;"></i> ${isAr ? 'المشاركة :' : 'Participation :'}</span>
-                                        <strong style="color:#1E1B4B; font-size:0.92rem;">${pVal} / 10</strong>
+                                    <div class="hw-eval-metric-box">
+                                        <span class="hw-eval-metric-label"><i class="fas fa-hands-helping" style="color:#10B981;"></i> ${isAr ? 'المشاركة' : 'Participation'}</span>
+                                        <strong class="hw-eval-metric-score">${pVal} <span class="hw-eval-metric-denom">/ 10</span></strong>
                                     </div>
                                 </div>
 
