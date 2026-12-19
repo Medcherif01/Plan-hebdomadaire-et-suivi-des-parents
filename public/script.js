@@ -9476,6 +9476,64 @@ let activeClassFetchSeq = 0;
 let currentActiveClassName = 'PEI1';
 
 const studentCardStatsCache = new Map();
+const parentOverallSotwCache = new Map();
+const generalEvalClientCache = new Map();
+const studentHwClientCache = new Map();
+
+function renderParentOverallSotwSpotlight(overallWinner, weekRange, section) {
+    const el = document.getElementById('parent-overall-sotw-spotlight');
+    if (!el) return;
+    if (!overallWinner || !overallWinner.name) {
+        el.style.display = 'none';
+        el.innerHTML = '';
+        return;
+    }
+    const isFilles = section === 'filles';
+    const fallbackAvatar = getStudentFallbackAvatar(section);
+    const photoSrc = (overallWinner.photo && overallWinner.photo.trim() !== '') ? overallWinner.photo : fallbackAvatar;
+    const safeName = escapeHtml(overallWinner.name);
+    const safeClass = escapeHtml(overallWinner.class || '');
+    const jsName = safeName.replace(/'/g, "\\'");
+    const jsClass = safeClass.replace(/'/g, "\\'");
+    const starsNum = Number(overallWinner.stars) || 0;
+    const isWeekendPrev = Boolean((weekRange && weekRange.isWeekendPreviousWeek) || overallWinner.isPreviousWeekFallback);
+    const weekLabelFr = isWeekendPrev ? 'Semaine passée (Week-end)' : 'Semaine en cours';
+    const weekLabelAr = isWeekendPrev ? 'الأسبوع الماضي (نهاية الأسبوع)' : 'هذا الأسبوع';
+    const roleFr = 'Élève de la Semaine • Toutes les classes';
+    const roleAr = isFilles ? 'طالبة الأسبوع • جميع الفصول' : 'طالب الأسبوع • جميع الفصول';
+    const btnText = currentUserLanguage === 'ar' ? 'عرض ملف المتابعة ←' : 'Voir le profil →';
+
+    el.innerHTML = `
+        <div class="overall-sotw-inner" onclick="openStudentDashboard('${jsName}', '${jsClass}')" role="button" tabindex="0">
+            <div class="overall-sotw-left">
+                <div class="overall-sotw-avatar-wrap">
+                    <span class="overall-sotw-crown" aria-hidden="true"><i class="fas fa-crown"></i></span>
+                    <img src="${photoSrc}" alt="${safeName}" loading="eager" decoding="async" onerror="this.onerror=null; this.src='${fallbackAvatar}';" class="overall-sotw-avatar">
+                </div>
+                <div class="overall-sotw-info">
+                    <div class="overall-sotw-eyebrow">
+                        <i class="fas fa-trophy"></i>
+                        <span>${roleFr}</span>
+                        <span class="sotw-sep">•</span>
+                        <span dir="rtl">${roleAr}</span>
+                    </div>
+                    <h3 class="overall-sotw-name">${safeName}</h3>
+                    <div class="overall-sotw-meta">
+                        <span class="overall-sotw-class"><i class="fas fa-graduation-cap"></i> ${safeClass}</span>
+                        <span class="overall-sotw-dot">•</span>
+                        <span class="overall-sotw-stars"><i class="fas fa-star"></i> <strong>${starsNum}</strong> ${starsNum > 1 ? 'étoiles' : 'étoile'} / <span dir="rtl"><strong>${starsNum}</strong> ${starsNum >= 3 && starsNum <= 10 ? 'نجوم' : 'نجمة'}</span></span>
+                        <span class="overall-sotw-dot">•</span>
+                        <span class="overall-sotw-period">${weekLabelFr} / <span dir="rtl">${weekLabelAr}</span></span>
+                    </div>
+                </div>
+            </div>
+            <div class="overall-sotw-action">
+                <span class="overall-sotw-btn">${btnText}</span>
+            </div>
+        </div>
+    `;
+    el.style.display = 'block';
+}
 
 function renderStudentsGrid(students, className, section, statsByStudent = null) {
     const grid = document.getElementById('students-grid');
@@ -9517,7 +9575,7 @@ function renderStudentsGrid(students, className, section, statsByStudent = null)
         const escapedId = escapeHtml(s._id || '').replace(/'/g, "\\'");
         const escapedPhoto = escapeHtml(s.photo || '').replace(/'/g, "\\'");
         const escapedBirthday = escapeHtml(s.birthday || '').replace(/'/g, "\\'");
-        const animDelay = Math.min(idx * 0.03, 0.45).toFixed(2);
+        const animDelay = Math.min(idx * 0.025, 0.35).toFixed(2);
         const canEditStudent = canCurrentUserModifyStudentData();
         const editBtnHtml = canEditStudent ? `
             <button type="button" onclick="event.stopPropagation(); openEditStudentProfileModal('${escapedId}', '${escapedName}', '${className}', '${section}', '${escapedPhoto}', '${escapedBirthday}')" title="${currentUserLanguage === 'ar' ? 'تعديل الاسم أو تاريخ الميلاد أو الصورة' : 'Modifier le nom, la date de naissance ou la photo'}" style="position:absolute; top:10px; right:10px; width:30px; height:30px; border-radius:50%; background:#EFF6FF; color:#2563EB; border:1px solid #BFDBFE; display:flex; align-items:center; justify-content:center; cursor:pointer; font-size:0.78rem; transition:all 0.2s; z-index:2;" onmouseover="this.style.background='#2563EB'; this.style.color='white';" onmouseout="this.style.background='#EFF6FF'; this.style.color='#2563EB';">
@@ -9528,23 +9586,37 @@ function renderStudentsGrid(students, className, section, statsByStudent = null)
         const stStats = resolvedStats[normKey] || null;
         const starsVal = stStats && typeof stStats.stars === 'number' ? stStats.stars : 0;
         const trendKey = stStats && stStats.trend ? stStats.trend : 'excellent';
-        const isSotw = Boolean(stStats && stStats.isStudentOfTheWeek);
+        const isOverallSotw = Boolean(stStats && stStats.isOverallStudentOfTheWeek);
+        const isClassSotw = Boolean(stStats && stStats.isClassStudentOfTheWeek);
+        const isSotw = isOverallSotw || isClassSotw || Boolean(stStats && stStats.isStudentOfTheWeek);
 
-        // Badge bilingue Élève de la semaine (uniquement si l'élève fait partie du top de la semaine)
-        const sotwHtml = isSotw ? `
-            <div class="student-card-sotw-banner" title="Élève de la semaine">
-                <i class="fas fa-trophy"></i>
-                <span>Élève de la semaine</span>
-                <span class="sotw-sep">•</span>
-                <span dir="rtl">${isFilles ? 'طالبة الأسبوع' : 'طالب الأسبوع'}</span>
-            </div>
-        ` : '';
+        // Badge bilingue Élève de la semaine : Champion Toutes Classes OU Élève de la semaine de la classe
+        let sotwHtml = '';
+        if (isOverallSotw) {
+            sotwHtml = `
+                <div class="student-card-sotw-banner is-overall-banner" title="Élève de la semaine (Toutes les classes)">
+                    <i class="fas fa-crown"></i>
+                    <span>Élève de la semaine (École)</span>
+                    <span class="sotw-sep">•</span>
+                    <span dir="rtl">${isFilles ? 'طالبة الأسبوع (المدرسة)' : 'طالب الأسبوع (المدرسة)'}</span>
+                </div>
+            `;
+        } else if (isClassSotw || isSotw) {
+            sotwHtml = `
+                <div class="student-card-sotw-banner" title="Élève de la semaine de la classe ${escapeHtml(className)}">
+                    <i class="fas fa-trophy"></i>
+                    <span>Élève de la semaine (${escapeHtml(className)})</span>
+                    <span class="sotw-sep">•</span>
+                    <span dir="rtl">${isFilles ? 'طالبة الأسبوع' : 'طالب الأسبوع'}</span>
+                </div>
+            `;
+        }
 
-        // Nombre actuel d'étoiles sous la photo
+        // Nombre hebdomadaire d'étoiles sous la photo (semaine courante ou vendredi/samedi semaine passée)
         const starsHtml = `
-            <div class="student-card-stars-row">
+            <div class="student-card-stars-row" title="Étoiles gagnées cette semaine">
                 <i class="fas fa-star"></i>
-                <span><strong>${starsVal}</strong> ${starsVal > 1 ? 'étoiles' : 'étoile'}</span>
+                <span><strong>${starsVal}</strong> ${starsVal > 1 ? 'étoiles' : 'étoile'} / sem.</span>
                 <span class="stars-sep">•</span>
                 <span dir="rtl"><strong>${starsVal}</strong> ${starsVal >= 3 && starsVal <= 10 ? 'نجوم' : 'نجمة'}</span>
             </div>
@@ -9665,9 +9737,12 @@ async function loadClassStudents(className, forceRefresh = false) {
         });
 
         const cacheKey = `${section}_${className}`;
+        const cachedOverall = parentOverallSotwCache.get(section);
+        if (cachedOverall) {
+            renderParentOverallSotwSpotlight(cachedOverall.overallWinner, cachedOverall.weekRange, section);
+        }
         
-        // Si les données sont déjà en mémoire et qu'on ne force pas, les afficher instantanément (0ms de latence),
-        // tout en effectuant un appel réseau frais en arrière-plan pour refléter les dernières modifications
+        // Affichage instantané depuis le cache mémoire (0ms) pendant le rafraîchissement réseau en arrière-plan
         let hasRenderedCache = false;
         if (!forceRefresh && studentsClientCache.has(cacheKey)) {
             renderStudentsGrid(studentsClientCache.get(cacheKey), className, section, studentCardStatsCache.get(cacheKey) || null);
@@ -9700,9 +9775,20 @@ async function loadClassStudents(className, forceRefresh = false) {
             ? studentsResult.value
             : (studentsClientCache.get(cacheKey) || null);
 
-        const statsByStudent = (statsResult.status === 'fulfilled' && statsResult.value && statsResult.value.statsByStudent)
-            ? statsResult.value.statsByStudent
+        const statsPayload = (statsResult.status === 'fulfilled' && statsResult.value) ? statsResult.value : null;
+        const statsByStudent = (statsPayload && statsPayload.statsByStudent)
+            ? statsPayload.statsByStudent
             : (studentCardStatsCache.get(cacheKey) || {});
+
+        if (statsPayload && statsPayload.overallWinner) {
+            parentOverallSotwCache.set(section, {
+                overallWinner: statsPayload.overallWinner,
+                weekRange: statsPayload.weekRange || null
+            });
+            renderParentOverallSotwSpotlight(statsPayload.overallWinner, statsPayload.weekRange || null, section);
+        } else if (!cachedOverall) {
+            renderParentOverallSotwSpotlight(null, null, section);
+        }
 
         if (statsByStudent && Object.keys(statsByStudent).length > 0) {
             studentCardStatsCache.set(cacheKey, statsByStudent);
@@ -10141,32 +10227,39 @@ async function openStudentDashboard(studentName, className) {
         }
         updateStudentBulletinLockIcon();
 
-        // Récupérer étoiles (cohérent avec le résumé de carte élève)
-        const starRes = await fetch(`/api/daily-stars?studentName=${encodeURIComponent(cleanName)}&className=${encodeURIComponent(className)}&section=${encodeURIComponent(section)}&week=true&_t=${Date.now()}`);
-        let starCount = 0;
-        if (starRes.ok) {
-            const sData = await starRes.json();
-            if (sData.stars && Array.isArray(sData.stars)) {
-                starCount = sData.stars.reduce((acc, curr) => acc + (curr.earnedStar || 0), 0);
-            }
-        }
+        // Affichage instantané des étoiles de la semaine depuis le cache (0ms) sans bloquer les devoirs ni les résultats
         const cachedClassStats = studentCardStatsCache.get(`${section}_${className}`);
         const cachedStudentStat = cachedClassStats ? cachedClassStats[cleanName.toLowerCase()] : null;
-        if (cachedStudentStat && typeof cachedStudentStat.stars === 'number' && cachedStudentStat.stars > starCount) {
-            starCount = cachedStudentStat.stars;
-        }
+        const initialStarCount = (cachedStudentStat && typeof cachedStudentStat.stars === 'number') ? cachedStudentStat.stars : 0;
         const starsCountEl = document.getElementById('student-stars-count');
-        if (starsCountEl) starsCountEl.innerHTML = `<i class="fas fa-star"></i> ${starCount} Étoile(s)`;
+        if (starsCountEl) {
+            starsCountEl.innerHTML = `<i class="fas fa-star"></i> ${initialStarCount} ${initialStarCount > 1 ? 'Étoiles' : 'Étoile'} (Semaine)`;
+        }
 
         // Toujours ouvrir la section "1. Devoirs du Jour" en premier lors de l'ouverture du profil élève
         switchStudentDashboardSection('homeworks');
 
-        // Évaluations 8 semaines
-        loadGeneralEvaluations(cleanName, className);
-
-        // Devoirs du jour (Date du jour par défaut, ou Jeudi si vendredi/samedi)
+        // Lancer Étoiles hebdomadaires + Résultats cumulés + Devoirs du jour EN PARALLÈLE (zéro blocage séquentiel)
         currentHomeworkDate = (typeof getInitialHomeworkDate === 'function') ? getInitialHomeworkDate() : new Date().toISOString().split('T')[0];
-        loadStudentHomeworksForDate(cleanName, className, currentHomeworkDate);
+
+        const starsPromise = fetch(`/api/daily-stars?studentName=${encodeURIComponent(cleanName)}&className=${encodeURIComponent(className)}&section=${encodeURIComponent(section)}&week=true&_t=${Date.now()}`)
+            .then(r => r.ok ? r.json() : null)
+            .then(sData => {
+                if (!sData || !selectedStudentObj || selectedStudentObj.name.toLowerCase() !== normKey) return;
+                let starCount = typeof sData.weeklyStarsTotal === 'number'
+                    ? sData.weeklyStarsTotal
+                    : (Array.isArray(sData.stars) ? sData.stars.reduce((acc, curr) => acc + (Number(curr.earnedStar) || 0), 0) : 0);
+                if (starsCountEl) {
+                    starsCountEl.innerHTML = `<i class="fas fa-star"></i> ${starCount} ${starCount > 1 ? 'Étoiles' : 'Étoile'} (Semaine)`;
+                }
+            })
+            .catch(() => {});
+
+        Promise.allSettled([
+            starsPromise,
+            loadStudentHomeworksForDate(cleanName, className, currentHomeworkDate),
+            loadGeneralEvaluations(cleanName, className)
+        ]);
     } catch (e) {
         console.error('Erreur openStudentDashboard:', e);
     }
@@ -10822,13 +10915,26 @@ async function loadStudentHomeworksForDate(studentName, className, dateStr, isDi
         currentStudentSelectedDate = effectiveDateStr;
 
         const grid = document.getElementById('homework-items-grid');
-        if (grid) grid.innerHTML = '<div style="grid-column: 1/-1; text-align:center; padding:30px; color:#6B7280;"><i class="fas fa-spinner fa-spin fa-2x" style="color:#3B82F6; margin-bottom:10px;"></i><p>Chargement des devoirs en direct du tableau de saisie...</p></div>';
-
         const weekQueryParam = window.selectedStudentHomeworkWeek ? `&week=${encodeURIComponent(window.selectedStudentHomeworkWeek)}` : '';
         const directDateParam = isDirectDayClick ? '&directDate=true' : '';
-        const res = await fetch(`/api/evaluations?class=${encodeURIComponent(className)}&student=${encodeURIComponent(studentName)}&date=${effectiveDateStr}&section=${section}${weekQueryParam}${directDateParam}`);
-        if (res.ok) {
-            const data = await res.json();
+        const hwCacheKey = `${section}__${className}__${studentName.trim().toLowerCase()}__${effectiveDateStr}__${window.selectedStudentHomeworkWeek || 'active'}__${isDirectDayClick ? '1' : '0'}`;
+        const cachedHwEntry = studentHwClientCache.get(hwCacheKey);
+        const nowHwMs = Date.now();
+        let data = null;
+
+        if (cachedHwEntry && nowHwMs < cachedHwEntry.expiresAt) {
+            data = cachedHwEntry.data;
+        } else {
+            if (grid) grid.innerHTML = '<div style="grid-column: 1/-1; text-align:center; padding:30px; color:#6B7280;"><i class="fas fa-spinner fa-spin fa-2x" style="color:#3B82F6; margin-bottom:10px;"></i><p>Chargement des devoirs en direct du tableau de saisie...</p></div>';
+            const res = await fetch(`/api/evaluations?class=${encodeURIComponent(className)}&student=${encodeURIComponent(studentName)}&date=${effectiveDateStr}&section=${section}${weekQueryParam}${directDateParam}`);
+            if (res.ok) {
+                data = await res.json();
+                if (studentHwClientCache.size > 120) studentHwClientCache.clear();
+                studentHwClientCache.set(hwCacheKey, { data, expiresAt: Date.now() + 45 * 1000 });
+            }
+        }
+
+        if (data) {
             lastEvaluationsData = data;
             const { homeworks = [], weeklyHomeworks = [], evaluations = [], schoolDays = [], availableWeeks = [], targetWeek } = data;
             currentStudentSchoolDays = schoolDays || [];
@@ -11129,9 +11235,20 @@ async function loadGeneralEvaluations(studentName, className) {
         const bannerEl = document.getElementById('student-cumulative-cw-hw-banner');
         if (!container && !bannerEl) return;
 
-        const res = await fetch(`/api/general-evaluations?section=${section}`);
-        if (res.ok) {
-            const data = await res.json();
+        const genCacheKey = `${section}__${String(className || '').trim().toLowerCase()}__${String(studentName || '').trim().toLowerCase()}`;
+        const cachedGen = generalEvalClientCache.get(genCacheKey);
+        let data = null;
+        if (cachedGen && Date.now() < cachedGen.expiresAt) {
+            data = cachedGen.data;
+        } else {
+            const res = await fetch(`/api/general-evaluations?section=${encodeURIComponent(section)}&student=${encodeURIComponent(studentName)}&classe=${encodeURIComponent(className)}`);
+            if (res.ok) {
+                data = await res.json();
+                if (generalEvalClientCache.size > 120) generalEvalClientCache.clear();
+                generalEvalClientCache.set(genCacheKey, { data, expiresAt: Date.now() + 45 * 1000 });
+            }
+        }
+        if (Array.isArray(data)) {
             const norm = (s) => String(s || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
             const targetStudentNorm = norm(studentName);
             const targetClassNorm = norm(className);
@@ -15770,6 +15887,10 @@ async function submitCurrentHomeworkEvaluation() {
         // Marquer le devoir comme évalué dans l'état local (Devient VERT immédiatement !)
         hw.isEvaluated = true;
         hw.isAutoValidated = false;
+        studentCardStatsCache.clear();
+        parentOverallSotwCache.clear();
+        generalEvalClientCache.clear();
+        studentHwClientCache.clear();
 
         closeTeacherEvalSheetModal();
         populateTeacherDropdowns();
