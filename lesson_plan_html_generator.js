@@ -817,9 +817,8 @@ function buildTeacherWeeklyLessonPlansHtml({
       return `
       <section id="lesson-page-${pageNum}" class="a4-sheet${isLast ? ' is-last-page' : ''}">
         <div class="a4-page-frame">
-          <header class="a4-header-banner">
+          <header class="a4-page-header" role="banner">
             <img src="${escapeHtml(headerImageUri)}" alt="Les Écoles Internationales Al Kawthar" class="a4-header-img" />
-            <div class="a4-header-rule"></div>
           </header>
 
           <main class="a4-body-viewport">
@@ -828,7 +827,7 @@ function buildTeacherWeeklyLessonPlansHtml({
             </div>
           </main>
 
-          <footer class="a4-sheet-footer">
+          <footer class="a4-sheet-footer" role="contentinfo">
             <span>${escapeHtml(footerMeta)}</span>
             <span>Fiche ${pageNum} / ${totalCount}</span>
           </footer>
@@ -844,10 +843,10 @@ function buildTeacherWeeklyLessonPlansHtml({
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Plans de Leçon — ${safeTeacher} — Semaine ${safeWeek}</title>
   <style>
-    /* Marges normales A4 Portrait (Word standard : 2,5 cm de chaque côté) */
+    /* Marges A4 Portrait : 0.5 cm (5mm) de tous les côtés */
     @page {
       size: A4 portrait;
-      margin: 25mm;
+      margin: 5mm;
     }
 
     * {
@@ -939,12 +938,12 @@ function buildTeacherWeeklyLessonPlansHtml({
       gap: 22px;
     }
 
-    /* Feuille A4 Portrait exacte à l'écran avec marges normales 25mm (2,5 cm) */
+    /* Feuille A4 Portrait exacte à l'écran avec marges 0.5 cm (5mm) de tous les côtés */
     .a4-sheet {
       display: block;
       width: 210mm;
       height: 297mm;
-      padding: 25mm;
+      padding: 5mm;
       background: #FFFFFF;
       box-shadow: 0 6px 24px rgba(15, 23, 42, 0.14);
       position: relative;
@@ -960,7 +959,7 @@ function buildTeacherWeeklyLessonPlansHtml({
       break-after: auto;
     }
 
-    /* Zone imprimable exacte : 160mm × 247mm (210-50 × 297-50) */
+    /* Zone imprimable exacte : 200mm × 287mm (210-10 × 297-10) */
     .a4-page-frame {
       position: relative;
       width: 100%;
@@ -968,10 +967,20 @@ function buildTeacherWeeklyLessonPlansHtml({
       overflow: hidden;
     }
 
-    .a4-header-banner {
-      width: 100%;
-      margin-bottom: 5px;
-      text-align: center;
+    /* En-tête de page fixe (séparé du corps du plan de leçon) */
+    .a4-page-header {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 22mm;
+      padding-bottom: 1.5mm;
+      border-bottom: 1.5px solid #1D6495;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #FFFFFF;
+      z-index: 2;
     }
 
     .a4-header-img {
@@ -983,15 +992,13 @@ function buildTeacherWeeklyLessonPlansHtml({
       margin: 0 auto;
     }
 
-    .a4-header-rule {
-      height: 2px;
-      background: #1D6495;
-      margin-top: 3px;
-      border-radius: 1px;
-    }
-
+    /* Zone dédiée exclusivement au plan de leçon (sous l'en-tête de page, au-dessus du pied de page) */
     .a4-body-viewport {
-      position: relative;
+      position: absolute;
+      top: 25mm;
+      left: 0;
+      right: 0;
+      bottom: 7.5mm;
       width: 100%;
       direction: ltr;
       overflow: hidden;
@@ -1002,13 +1009,14 @@ function buildTeacherWeeklyLessonPlansHtml({
       transform-origin: top left;
     }
 
+    /* Pied de page fixe (séparé du corps du plan de leçon) */
     .a4-sheet-footer {
       position: absolute;
       left: 0;
       right: 0;
       bottom: 0;
-      height: 6.5mm;
-      padding-top: 3px;
+      height: 6mm;
+      padding-top: 2px;
       border-top: 1px solid #CBD5E1;
       display: flex;
       justify-content: space-between;
@@ -1016,6 +1024,7 @@ function buildTeacherWeeklyLessonPlansHtml({
       font-size: 7.8pt;
       color: #475569;
       background: #FFFFFF;
+      z-index: 2;
     }
 
     .word-native-wrapper,
@@ -1032,11 +1041,11 @@ function buildTeacherWeeklyLessonPlansHtml({
       color: #FFFFFF;
       background: #1D6495;
       padding: 4px 10px;
-      margin: 2px 0 6px 0;
+      margin: 0 0 6px 0;
       border: 1px solid #164E75;
     }
 
-    /* Tableaux style Microsoft Word — 100% largeur utile A4 */
+    /* Tableaux style Microsoft Word — 100% largeur utile A4 (200mm) */
     .lp-word-table,
     .word-native-table {
       width: 100% !important;
@@ -1044,7 +1053,7 @@ function buildTeacherWeeklyLessonPlansHtml({
       border-collapse: collapse;
       table-layout: fixed;
       margin: 0 0 6px 0;
-      font-size: 9pt;
+      font-size: 9.2pt;
     }
 
     .lp-word-table th,
@@ -1052,12 +1061,12 @@ function buildTeacherWeeklyLessonPlansHtml({
     .word-native-table th,
     .word-native-table td {
       border: 1px solid #475569;
-      padding: 3.5px 6px;
+      padding: 4px 6.5px;
       vertical-align: top;
       word-break: normal;
       overflow-wrap: break-word;
       hyphens: none;
-      line-height: 1.3;
+      line-height: 1.32;
     }
 
     .word-native-table-borderless th,
@@ -1069,7 +1078,7 @@ function buildTeacherWeeklyLessonPlansHtml({
     .a4-body-scaler.is-compact .lp-word-table,
     .a4-body-scaler.is-compact .word-native-table {
       margin-bottom: 4px;
-      font-size: 8.6pt;
+      font-size: 8.7pt;
     }
 
     .a4-body-scaler.is-compact .lp-word-table th,
@@ -1089,7 +1098,7 @@ function buildTeacherWeeklyLessonPlansHtml({
       background: #1D6495;
       color: #FFFFFF;
       font-weight: 700;
-      font-size: 9pt;
+      font-size: 9.2pt;
       text-align: left;
       padding: 3.5px 7px;
     }
@@ -1123,7 +1132,7 @@ function buildTeacherWeeklyLessonPlansHtml({
       background: #E8F1F8;
       color: #0F3B5C;
       font-weight: 700;
-      font-size: 8.6pt;
+      font-size: 8.7pt;
       padding: 3px 6px;
     }
 
@@ -1183,7 +1192,7 @@ function buildTeacherWeeklyLessonPlansHtml({
       font-size: 2px;
     }
 
-    /* Règles strictes d'impression A4 Portrait — Marges normales 25mm — 1 plan par page */
+    /* Règles strictes d'impression A4 Portrait — Marges 0.5 cm (5mm) — 1 plan par page */
     @media print {
       html, body {
         background: #FFFFFF !important;
@@ -1207,8 +1216,8 @@ function buildTeacherWeeklyLessonPlansHtml({
       .a4-sheet {
         display: block !important;
         width: 100% !important;
-        height: 246mm !important; /* 297mm - 50mm (marges normales 25mm haut+bas) - 1mm sécurité */
-        max-height: 246mm !important;
+        height: 286mm !important; /* 297mm - 10mm (marges 5mm haut+bas) - 1mm sécurité */
+        max-height: 286mm !important;
         padding: 0 !important;
         margin: 0 !important;
         box-shadow: none !important;
@@ -1234,7 +1243,7 @@ function buildTeacherWeeklyLessonPlansHtml({
       <span class="print-toolbar-badge">Semaine ${safeWeek}</span>
       ${safeSection ? `<span class="print-toolbar-badge" style="background:#0D9488;">${safeSection}</span>` : ''}
       <span class="print-toolbar-badge" style="background:#475569;">${totalCount} fiche(s) • 1 fiche / page</span>
-      <span class="print-toolbar-badge" style="background:#334155;">A4 Portrait • Marges normales (2,5 cm)</span>
+      <span class="print-toolbar-badge" style="background:#334155;">A4 Portrait • Marges 0,5 cm</span>
     </div>
     <div class="print-toolbar-actions">
       <select onchange="if(this.value){var el=document.getElementById(this.value);if(el)el.scrollIntoView({behavior:'smooth'});}">
@@ -1251,25 +1260,17 @@ function buildTeacherWeeklyLessonPlansHtml({
 
   <script>
     function fitSingleLessonSheet(sheet) {
-      var frame = sheet.querySelector('.a4-page-frame');
-      var header = sheet.querySelector('.a4-header-banner');
       var viewport = sheet.querySelector('.a4-body-viewport');
       var scaler = sheet.querySelector('.a4-body-scaler');
-      var footer = sheet.querySelector('.a4-sheet-footer');
-      if (!frame || !viewport || !scaler) return;
+      if (!viewport || !scaler) return;
 
-      // Réinitialiser avant mesure
+      // Réinitialiser avant mesure (l'en-tête de page reste toujours fixe et indépendant)
       scaler.classList.remove('is-compact');
       scaler.style.width = '100%';
       scaler.style.transform = '';
-      viewport.style.height = 'auto';
 
-      var frameH = frame.clientHeight || 930;
-      var headerH = header ? header.getBoundingClientRect().height + 6 : 0;
-      var footerH = footer ? footer.getBoundingClientRect().height + 6 : 0;
-      // Garder 8px de marge de sécurité pour absorber les arrondis d'impression (247mm vs 246mm)
-      var availableH = Math.max(220, Math.floor(frameH - headerH - footerH - 8));
-      viewport.style.height = availableH + 'px';
+      // La zone .a4-body-viewport a déjà sa hauteur exacte entre l'en-tête et le pied de page
+      var availableH = Math.max(240, Math.floor(viewport.clientHeight - 6));
 
       // Étape 1 : le contenu tient naturellement sur 1 page A4
       if (scaler.scrollHeight <= availableH) {
@@ -1283,7 +1284,7 @@ function buildTeacherWeeklyLessonPlansHtml({
       }
 
       // Étape 3 : recherche dichotomique de la plus grande échelle s qui tient sur 1 seule page
-      // en conservant 100% de la largeur utile des marges normales A4 (width = 100/s %)
+      // en conservant 100% de la largeur utile (width = 100/s %) sans jamais toucher à l'en-tête de page
       var lo = 0.42;
       var hi = 1.0;
       var best = lo;
@@ -1322,12 +1323,6 @@ function buildTeacherWeeklyLessonPlansHtml({
         mql.addEventListener('change', function(e) {
           if (e.matches) fitAllLessonSheetsToOnePage();
         });
-      }
-    }
-    var headerImgs = document.querySelectorAll('.a4-header-img');
-    for (var j = 0; j < headerImgs.length; j++) {
-      if (!headerImgs[j].complete) {
-        headerImgs[j].addEventListener('load', fitAllLessonSheetsToOnePage);
       }
     }
   </script>
