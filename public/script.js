@@ -4072,8 +4072,15 @@
             updateProgressBar(30); 
 
             try {
+                // Annuler toute requête précédente si l'utilisateur change vite de semaine
+                if (window._planFetchAbortController) {
+                    try { window._planFetchAbortController.abort(); } catch (e) {}
+                }
+                window._planFetchAbortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+                const fetchSignal = window._planFetchAbortController ? window._planFetchAbortController.signal : undefined;
+
                 // 1. Charger les données de la section active
-                const r = await fetch(`/api/plans/${week}?section=${currentSection}`); 
+                const r = await fetch(`/api/plans/${week}?section=${currentSection}`, { signal: fetchSignal }); 
                 updateProgressBar(60); 
                 if (!r.ok) {
                     const d = await r.json().catch(() => null); 
@@ -4205,6 +4212,7 @@
                 updateActionButtonsState(planData.length > 0); 
                 updateProgressBar(100); 
             } catch(e) { 
+                if (e && e.name === 'AbortError') return;
                 console.error("Err fetchPlanData:", e); 
                 displayAlert('error_loading_week', true, { week: week, error: e.message }); 
                 planData = []; 
@@ -4229,8 +4237,7 @@
             if (!table) return;
             const ths = table.querySelectorAll('thead th');
             ths.forEach(th => {
-                const existing = th.querySelector('.col-resizer');
-                if (existing) existing.remove();
+                if (th.querySelector('.col-resizer')) return;
 
                 const resizer = document.createElement('div');
                 resizer.className = 'col-resizer';
@@ -5135,15 +5142,130 @@ function displayPlanTable(data) {
                 }
             });
 
+            // Délégation d'événements unique sur tbody (remplace des milliers d'écouteurs par cellule -> 0 surconsommation RAM/CPU)
+            if (!tBody.dataset.delegatedBound) {
+                tBody.dataset.delegatedBound = '1';
+                const cellSpellTimers = new WeakMap();
+
+                tBody.addEventListener('paste', (e) => {
+                    const td = e.target && e.target.closest ? e.target.closest('td.editable') : null;
+                    if (!td || !td.isContentEditable) return;
+                    const parentTR = td.closest('tr');
+                    const rowObj = parentTR ? parentTR._rowObj : null;
+                    const header = td.dataset.header;
+                    const handled = handleCellTablePaste(e, td);
+                    if (!handled) {
+                        e.preventDefault();
+                        const text = (e.clipboardData || window.clipboardData).getData('text') || '';
+                        const normalizedText = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+                        if (!normalizedText) return;
+                        const existing = (td.textContent || '').trim();
+                        let newText = normalizedText;
+                        if (existing) {
+                            const sel = window.getSelection();
+                            let insertedCaret = false;
+                            if (sel && sel.rangeCount > 0 && td.contains(sel.anchorNode)) {
+                                try {
+                                    const range = sel.getRangeAt(0);
+                                    range.deleteContents();
+                                    const textNode = document.createTextNode(normalizedText);
+                                    range.insertNode(textNode);
+                                    range.setStartAfter(textNode);
+                                    range.setEndAfter(textNode);
+                                    sel.removeAllRanges();
+                                    sel.addRange(range);
+                                    newText = td.textContent;
+                                    insertedCaret = true;
+                                } catch (err) {
+                                    insertedCaret = false;
+                                }
+                            }
+                            if (!insertedCaret) {
+                                const sep = (existing.endsWith('\n') || existing.endsWith(' ')) ? '' : '\n';
+                                newText = existing + sep + normalizedText;
+                                td.textContent = newText;
+                            }
+                        } else {
+                            td.textContent = newText;
+                        }
+                        if (rowObj && header) {
+                            rowObj[header] = td.textContent;
+                            applyRTLToElement(td, td.textContent);
+                        }
+                        highlightCellSpellingErrors(td, true);
+                        if (parentTR) {
+                            parentTR.classList.add('modified');
+                            const indicator = parentTR.querySelector('.save-indicator');
+                            if (indicator) indicator.style.display = 'none';
+                            scheduleTeacherCountersUpdate();
+                        }
+                    }
+                });
+
+                tBody.addEventListener('input', (e) => {
+                    const td = e.target && e.target.closest ? e.target.closest('td.editable') : null;
+                    if (!td || !td.isContentEditable) return;
+                    const parentTR = td.closest('tr');
+                    const rowObj = parentTR ? parentTR._rowObj : null;
+                    const header = td.dataset.header;
+                    const currentText = td.textContent || '';
+                    if (rowObj && header) {
+                        rowObj[header] = currentText;
+                        applyRTLToElement(td, currentText);
+
+                        const curMatK = findHKey('Matière');
+                        const curEnsK = findHKey('Enseignant');
+                        if (curMatK && header === curMatK && curEnsK && typeof findLinkedTeacherForSubject === 'function') {
+                            const newSubject = currentText.trim();
+                            const curEns = (rowObj && rowObj[curEnsK]) ? rowObj[curEnsK].trim() : '';
+                            if ((!curEns || curEns === '') && newSubject) {
+                                const autoEns = findLinkedTeacherForSubject(newSubject);
+                                if (autoEns) {
+                                    rowObj[curEnsK] = autoEns;
+                                    const ensCell = parentTR ? parentTR.querySelector(`td[data-header="${curEnsK}"]`) : null;
+                                    if (ensCell) {
+                                        ensCell.textContent = autoEns;
+                                        ensCell.style.color = '#0284C7';
+                                        ensCell.style.fontWeight = '700';
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (parentTR && !parentTR.classList.contains('modified')) {
+                        parentTR.classList.add('modified');
+                        const indicator = parentTR.querySelector('.save-indicator');
+                        if (indicator) indicator.style.display = 'none';
+                        scheduleTeacherCountersUpdate();
+                    }
+
+                    const prevTimer = cellSpellTimers.get(td);
+                    if (prevTimer) clearTimeout(prevTimer);
+                    const lastChar = currentText.slice(-1);
+                    const delay = /[\s.,;!?:\n]/.test(lastChar) ? 180 : 520;
+                    cellSpellTimers.set(td, setTimeout(() => {
+                        highlightCellSpellingErrors(td, true);
+                    }, delay));
+                });
+
+                tBody.addEventListener('focusout', (e) => {
+                    const td = e.target && e.target.closest ? e.target.closest('td.editable') : null;
+                    if (!td || !td.isContentEditable) return;
+                    const prevTimer = cellSpellTimers.get(td);
+                    if (prevTimer) clearTimeout(prevTimer);
+                    highlightCellSpellingErrors(td, false);
+                });
+            }
+
             const hasUpdCol = Boolean(updK && tHead && tHead.querySelector('.updated-at-column'));
-            const tableFragment = document.createDocumentFragment();
             const deferredSpellCells = [];
 
-            data.forEach((rowObj, rIdx) => {
+            const buildTableRow = (rowObj, rIdx) => {
                 if (rowObj && !rowObj._originalCopy) {
                     rowObj._originalCopy = { ...rowObj };
                 }
                 const tr = document.createElement('tr');
+                tr._rowObj = rowObj;
                 tr.dataset.rowIndex = rIdx;
                 if (rowObj && rowObj._id) {
                     tr.dataset.id = String(rowObj._id);
@@ -5211,7 +5333,7 @@ function displayPlanTable(data) {
                             td.style.lineHeight = '1.2';
                         }
                     }
-                    
+
                     // Une ligne d'une autre section est TOUJOURS en lecture seule (non éditable)
                     const isEditable = !isCrossReadOnly && editHdrSet.has(header);
                     if (isEditable && !isMetaCol) {
@@ -5265,107 +5387,6 @@ function displayPlanTable(data) {
                         if (content && content.trim().length > 1) {
                             deferredSpellCells.push(td);
                         }
-                        
-                        let spellTimer = null;
-                        td.addEventListener('paste', (e) => {
-                            const handled = handleCellTablePaste(e, td);
-                            if (!handled) {
-                                e.preventDefault();
-                                const text = (e.clipboardData || window.clipboardData).getData('text') || '';
-                                const normalizedText = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
-                                if (!normalizedText) return;
-                                const existing = (td.textContent || '').trim();
-                                let newText = normalizedText;
-                                if (existing) {
-                                    const sel = window.getSelection();
-                                    let insertedCaret = false;
-                                    if (sel && sel.rangeCount > 0 && td.contains(sel.anchorNode)) {
-                                        try {
-                                            const range = sel.getRangeAt(0);
-                                            range.deleteContents();
-                                            const textNode = document.createTextNode(normalizedText);
-                                            range.insertNode(textNode);
-                                            range.setStartAfter(textNode);
-                                            range.setEndAfter(textNode);
-                                            sel.removeAllRanges();
-                                            sel.addRange(range);
-                                            newText = td.textContent;
-                                            insertedCaret = true;
-                                        } catch (err) {
-                                            insertedCaret = false;
-                                        }
-                                    }
-                                    if (!insertedCaret) {
-                                        const sep = (existing.endsWith('\n') || existing.endsWith(' ')) ? '' : '\n';
-                                        newText = existing + sep + normalizedText;
-                                        td.textContent = newText;
-                                    }
-                                } else {
-                                    td.textContent = newText;
-                                }
-                                if (rowObj) {
-                                    rowObj[header] = td.textContent;
-                                    applyRTLToElement(td, td.textContent);
-                                }
-                                highlightCellSpellingErrors(td, true);
-                                const parentTR = td.closest('tr');
-                                if (parentTR) {
-                                    parentTR.classList.add('modified');
-                                    const indicator = parentTR.querySelector('.save-indicator');
-                                    if (indicator) indicator.style.display = 'none';
-                                    scheduleTeacherCountersUpdate();
-                                }
-                            }
-                        });
-                        
-                        td.addEventListener('input', (e) => {
-                            const currentText = td.textContent || '';
-                            if (rowObj) {
-                                rowObj[header] = currentText;
-                                applyRTLToElement(td, currentText);
-
-                                // Si la matière est modifiée, attribuer automatiquement l'enseignant lié si vide
-                                if (matK && header === matK && ensK && typeof findLinkedTeacherForSubject === 'function') {
-                                    const newSubject = currentText.trim();
-                                    const curEns = (rowObj && rowObj[ensK]) ? rowObj[ensK].trim() : '';
-                                    if ((!curEns || curEns === '') && newSubject) {
-                                        const autoEns = findLinkedTeacherForSubject(newSubject);
-                                        if (autoEns) {
-                                            rowObj[ensK] = autoEns;
-                                            const parentRow = td.closest('tr');
-                                            const ensCell = parentRow ? parentRow.querySelector(`td[data-header="${ensK}"]`) : null;
-                                            if (ensCell) {
-                                                ensCell.textContent = autoEns;
-                                                ensCell.style.color = '#0284C7';
-                                                ensCell.style.fontWeight = '700';
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            const parentTR = td.closest('tr');
-                            if (parentTR) {
-                                if (!parentTR.classList.contains('modified')) {
-                                    parentTR.classList.add('modified');
-                                    const indicator = parentTR.querySelector('.save-indicator');
-                                    if (indicator) indicator.style.display = 'none';
-                                    scheduleTeacherCountersUpdate();
-                                }
-                            }
-
-                            // Soulignement rouge en temps réel pendant la saisie (debounced pour économiser le CPU)
-                            if (spellTimer) clearTimeout(spellTimer);
-                            const lastChar = currentText.slice(-1);
-                            const delay = /[\s.,;!?:\n]/.test(lastChar) ? 160 : 480;
-                            spellTimer = setTimeout(() => {
-                                highlightCellSpellingErrors(td, true);
-                            }, delay);
-                        });
-
-                        td.addEventListener('blur', () => {
-                            if (spellTimer) clearTimeout(spellTimer);
-                            highlightCellSpellingErrors(td, false);
-                        });
                     } else {
                         td.textContent = content;
                         applyRTLToElement(td, content);
@@ -5377,7 +5398,6 @@ function displayPlanTable(data) {
                 actTd.classList.add('actions-column');
 
                 if (isCrossReadOnly) {
-                    // Badge indicatif lecture seule pour les lignes de l'autre section
                     const readOnlyBadge = document.createElement('span');
                     readOnlyBadge.className = 'badge-readonly-lock';
                     readOnlyBadge.innerHTML = `<i class="fas fa-lock"></i> ${currentUserLanguage === 'ar' ? 'للاطلاع' : 'Lecture seule'}`;
@@ -5396,32 +5416,30 @@ function displayPlanTable(data) {
                     indicatorSpan.innerHTML = '<i class="fas fa-check-circle"></i>';
                     indicatorSpan.style.display = rowObj && updK && rowObj[updK] ? 'inline-block' : 'none';
                     actTd.appendChild(indicatorSpan);
-                    
-                    // Bouton disquette pour générer le plan de leçon IA pour cette ligne
+
                     const rowTeacher = ensK ? rowObj[ensK] : null;
                     const isRowTeacherMatch = !rowTeacher || 
                         isRowForLoggedInTeacher(rowTeacher, loggedInUser, loggedInTeacherTable) || 
                         String(rowTeacher).trim().toLowerCase() === String(loggedInUser || '').trim().toLowerCase() ||
                         (loggedInTeacherTable && String(rowTeacher).trim().toLowerCase() === String(loggedInTeacherTable).trim().toLowerCase());
                     const canGenerate = !isArTeacher && !rowObj.isReadOnlyCrossSection && (isAdmin || isRowTeacherMatch);
-                    
+
                     if (canGenerate) {
                         const aiGenBtn = document.createElement('button');
                         aiGenBtn.innerHTML = '<i class="fas fa-save"></i>';
                         aiGenBtn.title = 'Générer Plan de Leçon de cette séance';
                         aiGenBtn.classList.add('ai-lesson-plan-button');
                         aiGenBtn.style.marginLeft = '5px';
-                        
+
                         if (rowObj && rowObj.lessonPlanId) {
                             aiGenBtn.classList.add('lesson-plan-exists');
                             aiGenBtn.title = 'Plan de Leçon déjà généré - Régénérer';
                         }
-                        
+
                         aiGenBtn.onclick = () => generateAILessonPlan(rowObj, tr);
                         actTd.appendChild(aiGenBtn);
                     }
-                    
-                    // Bouton pour télécharger le plan de leçon et badge d'état
+
                     if (!isArTeacher && rowObj && rowObj.lessonPlanId) {
                         tr.classList.add('has-lesson-plan');
                         if (rowObj.lessonPlanDownloaded) {
@@ -5456,31 +5474,65 @@ function displayPlanTable(data) {
                     updTd.textContent = formatUpdatedAt(updContent);
                     tr.appendChild(updTd);
                 }
-                tableFragment.appendChild(tr);
-            });
-            tBody.appendChild(tableFragment);
-            makeTableColumnsResizable();
-            updateTeacherCounters();
+                return tr;
+            };
 
-            // Vérification orthographique découpée en petits lots asynchrones (zéro blocage CPU)
-            if (deferredSpellCells.length > 0) {
-                let spellCursor = 0;
-                const BATCH_SIZE = 15;
-                const scheduleIdle = window.requestIdleCallback || ((cb) => setTimeout(cb, 25));
-                function processSpellBatch() {
-                    if (renderGen !== _planTableRenderGen) return;
-                    const end = Math.min(spellCursor + BATCH_SIZE, deferredSpellCells.length);
-                    for (; spellCursor < end; spellCursor++) {
-                        const cell = deferredSpellCells[spellCursor];
-                        if (cell && cell.isConnected) {
-                            highlightCellSpellingErrors(cell, false);
+            const finalizeSpellAndResize = () => {
+                if (renderGen !== _planTableRenderGen) return;
+                makeTableColumnsResizable();
+                updateTeacherCounters();
+                if (deferredSpellCells.length > 0) {
+                    let spellCursor = 0;
+                    const BATCH_SIZE = 15;
+                    const scheduleIdle = window.requestIdleCallback || ((cb) => setTimeout(cb, 25));
+                    function processSpellBatch() {
+                        if (renderGen !== _planTableRenderGen) return;
+                        const end = Math.min(spellCursor + BATCH_SIZE, deferredSpellCells.length);
+                        for (; spellCursor < end; spellCursor++) {
+                            const cell = deferredSpellCells[spellCursor];
+                            if (cell && cell.isConnected) {
+                                highlightCellSpellingErrors(cell, false);
+                            }
+                        }
+                        if (spellCursor < deferredSpellCells.length) {
+                            scheduleIdle(processSpellBatch, { timeout: 250 });
                         }
                     }
-                    if (spellCursor < deferredSpellCells.length) {
-                        scheduleIdle(processSpellBatch, { timeout: 250 });
-                    }
+                    scheduleIdle(processSpellBatch, { timeout: 200 });
                 }
-                scheduleIdle(processSpellBatch, { timeout: 200 });
+            };
+
+            // Rendu progressif par paquets pour les grands tableaux (> 75 lignes) : affichage immédiat sans figer le navigateur
+            const INITIAL_CHUNK = 60;
+            const NEXT_CHUNK = 80;
+            const initialLimit = data.length > 75 ? INITIAL_CHUNK : data.length;
+            const firstFrag = document.createDocumentFragment();
+            for (let rIdx = 0; rIdx < initialLimit; rIdx++) {
+                firstFrag.appendChild(buildTableRow(data[rIdx], rIdx));
+            }
+            tBody.appendChild(firstFrag);
+
+            if (initialLimit >= data.length) {
+                finalizeSpellAndResize();
+            } else {
+                makeTableColumnsResizable();
+                updateTeacherCounters();
+                let cursor = initialLimit;
+                const renderNextChunk = () => {
+                    if (renderGen !== _planTableRenderGen) return;
+                    const end = Math.min(cursor + NEXT_CHUNK, data.length);
+                    const frag = document.createDocumentFragment();
+                    for (; cursor < end; cursor++) {
+                        frag.appendChild(buildTableRow(data[cursor], cursor));
+                    }
+                    tBody.appendChild(frag);
+                    if (cursor < data.length) {
+                        requestAnimationFrame(renderNextChunk);
+                    } else {
+                        finalizeSpellAndResize();
+                    }
+                };
+                requestAnimationFrame(renderNextChunk);
             }
         }
 
@@ -12688,7 +12740,7 @@ async function openTeacherMessagesModal(preselectedConvoKey = null) {
     _lastTeacherMsgSignature = '';
     
     if (teacherMessengerPollTimer) clearInterval(teacherMessengerPollTimer);
-    teacherMessengerPollTimer = setInterval(refreshTeacherMessagesSilently, 8000);
+    teacherMessengerPollTimer = setInterval(refreshTeacherMessagesSilently, 12000);
 
     await loadTeacherMessages();
 
@@ -13491,10 +13543,10 @@ setInterval(() => {
         checkTeacherUnreadMessagesNotification();
         checkTeacherPendingEvaluationsNotification(false);
     }
-}, 45000);
+}, 60000);
 setInterval(() => {
     if (!document.hidden) checkParentUnreadMessagesNotification();
-}, 30000);
+}, 45000);
 document.addEventListener('visibilitychange', () => {
     if (!document.hidden) {
         checkTeacherUnreadMessagesNotification();
@@ -13748,8 +13800,8 @@ async function openParentMessengerModal(preselectedTeacher = null) {
     if (parentMessengerPollTimer) {
         clearInterval(parentMessengerPollTimer);
     }
-    // Polling doux toutes les 8 secondes tant que le modal est ouvert et l'onglet actif
-    parentMessengerPollTimer = setInterval(refreshParentMessengerSilently, 8000);
+    // Polling doux toutes les 12 secondes tant que le modal est ouvert et l'onglet actif
+    parentMessengerPollTimer = setInterval(refreshParentMessengerSilently, 12000);
 
     const currentPhone = localStorage.getItem('parentSenderPhone') || (typeof activeParentAccount !== 'undefined' && activeParentAccount ? activeParentAccount.phone : '');
     const phoneLabel = document.getElementById('parentCurrentPhoneLabel');

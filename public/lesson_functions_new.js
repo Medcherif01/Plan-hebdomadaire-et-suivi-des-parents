@@ -200,6 +200,7 @@ function updateTeacherSelectionInfo() {
     const chks = Array.from(document.querySelectorAll('#lessonPlanTeachersList input.lesson-plan-teacher-chk:checked'));
     const infoDiv = document.getElementById('lessonPlanTeachersSelectionInfo');
     const btnZip = document.getElementById('downloadSelectedTeachersZipBtn');
+    const btnHtml = document.getElementById('downloadSelectedTeachersHtmlBtn');
 
     const selectedTeachers = chks.map(c => c.value);
     let totalLessons = 0;
@@ -212,18 +213,166 @@ function updateTeacherSelectionInfo() {
             infoDiv.innerHTML = '<span style="color:#94A3B8;"><i class="fas fa-info-circle"></i> Sélectionnez un ou plusieurs enseignants pour télécharger leurs plans de leçons.</span>';
         }
         if (btnZip) btnZip.disabled = true;
+        if (btnHtml) btnHtml.disabled = true;
     } else {
         if (infoDiv) {
+            const safePreview = selectedTeachers.slice(0, 3).map(s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[c]))).join(', ');
             infoDiv.innerHTML = `
                 <span style="color:#0D9488; font-weight:700;">
                     <i class="fas fa-check-circle"></i> ${selectedTeachers.length} enseignant(s) sélectionné(s) : 
-                    <span style="color:#1E293B;">${selectedTeachers.slice(0, 3).join(', ')}${selectedTeachers.length > 3 ? ` et ${selectedTeachers.length - 3} autre(s)...` : ''}</span>
+                    <span style="color:#1E293B;">${safePreview}${selectedTeachers.length > 3 ? ` et ${selectedTeachers.length - 3} autre(s)...` : ''}</span>
                     <span style="margin-left: 8px; background:#CCFBF1; color:#0F766E; padding:3px 10px; border-radius:12px; font-size:0.85rem;">${totalLessons} plan(s) de leçon</span>
                 </span>
             `;
         }
         if (btnZip) btnZip.disabled = false;
+        if (btnHtml) btnHtml.disabled = false;
     }
+}
+
+// Helper commun pour télécharger les plans de leçons en HTML imprimable A4 (1 seul fichier HTML par enseignant)
+async function executeLessonPlansHtmlDownload(matchedRows, selectedTeachers, buttonId) {
+    if (!matchedRows || matchedRows.length === 0) {
+        displayAlert('Aucune ligne de cours trouvée pour la sélection.', true);
+        return;
+    }
+
+    const effectiveWeek = (typeof getEffectiveWeekNumberForPlan === 'function')
+        ? getEffectiveWeekNumberForPlan(currentWeek || 1, currentSection || 'garcons')
+        : (currentWeek || 1);
+
+    const teacherCount = selectedTeachers.length;
+    displayAlert(`Génération HTML imprimable A4 pour ${teacherCount} enseignant(s) (${matchedRows.length} séances)...`);
+    setButtonLoading(buttonId, true, 'fas fa-spinner fa-spin');
+    showProgressBar(`Création des plans de leçon HTML A4 (${teacherCount} enseignant(s))...`, 15);
+
+    try {
+        const payload = {
+            rowsData: matchedRows,
+            rows: matchedRows,
+            week: currentWeek || 1,
+            displayWeek: effectiveWeek,
+            section: currentSection || 'garcons',
+            teachers: selectedTeachers
+        };
+
+        const response = await fetch('/api/generate-lesson-plans-html', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+
+        if (response.ok) {
+            const blob = await response.blob();
+            const url = window.URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.style.display = 'none';
+            a.href = url;
+
+            let downloadFilename = teacherCount === 1
+                ? `Plan_de_lecon-${selectedTeachers[0]}-semaine(${effectiveWeek}).html`
+                : `Plans_Lecons_HTML_A4_Semaine_${effectiveWeek}_${teacherCount}_enseignants.zip`;
+
+            const contentDisposition = response.headers.get('content-disposition');
+            if (contentDisposition) {
+                const utf8Match = contentDisposition.match(/filename\*=UTF-8''([^;\r\n"']*)/i);
+                const standardMatch = contentDisposition.match(/filename="?([^;\r\n"']*)"?/i);
+                if (utf8Match && utf8Match[1]) {
+                    try { downloadFilename = decodeURIComponent(utf8Match[1]); } catch (e) { downloadFilename = utf8Match[1]; }
+                } else if (standardMatch && standardMatch[1]) {
+                    downloadFilename = standardMatch[1];
+                }
+            }
+
+            a.download = downloadFilename;
+            document.body.appendChild(a);
+            a.click();
+            window.URL.revokeObjectURL(url);
+            document.body.removeChild(a);
+
+            const msg = teacherCount === 1
+                ? `✅ Fichier HTML imprimable A4 téléchargé (${downloadFilename}) : tous les plans de la semaine sont réunis dans un seul fichier !`
+                : `✅ Archive ZIP HTML A4 téléchargée (${downloadFilename}) : un fichier HTML imprimable A4 par enseignant !`;
+            displayAlert(msg, false, 6000);
+            closeLessonPlanModal();
+        } else {
+            const errText = await response.text();
+            let errMsg = errText;
+            try {
+                const errJson = JSON.parse(errText);
+                if (errJson && errJson.message) errMsg = errJson.message;
+            } catch (e) {}
+            displayAlert(`❌ Erreur lors de la génération HTML A4 : ${errMsg}`, true);
+        }
+    } catch (err) {
+        console.error('Erreur executeLessonPlansHtmlDownload:', err);
+        displayAlert('❌ Erreur de communication avec le serveur lors du téléchargement HTML A4.', true);
+    } finally {
+        hideProgressBar();
+        setButtonLoading(buttonId, false, 'fas fa-print');
+    }
+}
+
+// Télécharger les plans de leçons en HTML imprimable A4 depuis l'onglet Enseignants
+async function downloadSelectedTeachersLessonPlansHtml() {
+    const checked = Array.from(document.querySelectorAll('#lessonPlanTeachersList input.lesson-plan-teacher-chk:checked'));
+    const selectedTeachers = checked.map(c => c.value.trim()).filter(Boolean);
+
+    if (selectedTeachers.length === 0) {
+        displayAlert('Veuillez sélectionner au moins un enseignant.', true);
+        return;
+    }
+    if (!planData || planData.length === 0) {
+        displayAlert('Aucune donnée hebdomadaire disponible.', true);
+        return;
+    }
+
+    const enseignantKey = findHKey('Enseignant');
+    if (!enseignantKey) {
+        displayAlert('Erreur : Colonne Enseignant non trouvée dans le tableau.', true);
+        return;
+    }
+
+    const matchedRows = planData.filter(row => {
+        if (!row || row.isReadOnlyCrossSection) return false;
+        const rowTeacher = (row[enseignantKey] || '').trim();
+        return selectedTeachers.some(st => st.toLowerCase() === rowTeacher.toLowerCase());
+    });
+
+    await executeLessonPlansHtmlDownload(matchedRows, selectedTeachers, 'downloadSelectedTeachersHtmlBtn');
+}
+
+// Télécharger les plans de leçons en HTML imprimable A4 depuis l'onglet Classes & Matières
+async function downloadSelectedClassesLessonPlansHtml() {
+    if (!currentWeek || !planData || planData.length === 0) {
+        displayAlert('Veuillez sélectionner une semaine contenant des données.', true);
+        return;
+    }
+    const selectedClasses = Array.from(document.querySelectorAll('.class-checkbox:checked')).map(cb => cb.value);
+    const selectedSubjects = Array.from(document.querySelectorAll('.subject-checkbox:checked')).map(cb => cb.value);
+    if (selectedClasses.length === 0 || selectedSubjects.length === 0) {
+        displayAlert('Veuillez sélectionner au moins une classe et une matière.', true);
+        return;
+    }
+
+    const classKey = findHKey('Classe');
+    const matiereKey = findHKey('Matière');
+    const enseignantKey = findHKey('Enseignant');
+    const isTeacherOnly = loggedInUser && !isUserAdminOrSupervisor(loggedInUser, currentUserRole);
+
+    const matchedRows = planData.filter(item => {
+        if (!item || item.isReadOnlyCrossSection) return false;
+        if (!selectedClasses.includes(item[classKey])) return false;
+        if (!selectedSubjects.includes(item[matiereKey])) return false;
+        if (isTeacherOnly && enseignantKey) {
+            return isRowForLoggedInTeacher(item[enseignantKey], loggedInUser, loggedInTeacherTable) ||
+                   String(item[enseignantKey] || '').trim().toLowerCase() === String(loggedInUser || '').trim().toLowerCase();
+        }
+        return true;
+    });
+
+    const distinctTeachers = [...new Set(matchedRows.map(r => (r[enseignantKey] || '').trim()).filter(Boolean))];
+    await executeLessonPlansHtmlDownload(matchedRows, distinctTeachers, 'downloadSelectedClassesHtmlBtn');
 }
 
 // Télécharger les plans de leçons par ensemble d'enseignants (Format ZIP)
@@ -555,6 +704,7 @@ function updateLessonPlanSubjects() {
 // Fonction pour activer/désactiver le bouton de génération
 function updateGenerateButtonState() {
     const btn = document.getElementById('generateAllLessonPlansBtn');
+    const btnHtml = document.getElementById('downloadSelectedClassesHtmlBtn');
     const infoSpan = document.getElementById('lessonPlanSelectionInfo');
     
     if (!btn || !infoSpan) return;
@@ -567,10 +717,12 @@ function updateGenerateButtonState() {
     
     if (classCount > 0 && subjectCount > 0) {
         btn.disabled = false;
+        if (btnHtml) btnHtml.disabled = false;
         infoSpan.textContent = `${classCount} classe(s) et ${subjectCount} matière(s) sélectionnées`;
         infoSpan.style.color = '#28a745';
     } else {
         btn.disabled = true;
+        if (btnHtml) btnHtml.disabled = true;
         if (classCount === 0) {
             infoSpan.textContent = 'Sélectionnez au moins une classe';
         } else {

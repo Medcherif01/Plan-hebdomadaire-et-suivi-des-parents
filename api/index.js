@@ -37,6 +37,10 @@ try {
   GoogleGenAI = null;
 }
 const { generateDesignPlanHtml } = require(path.join(__dirname, '../design_plan_generator'));
+const {
+  getOfficialLessonHeaderDataUri,
+  buildTeacherWeeklyLessonPlansHtml
+} = require(path.join(__dirname, '../lesson_plan_html_generator'));
 // ========================================================================
 // ====================== AIDES POUR GÉNÉRATION WORD ======================
 // ========================================================================
@@ -88,31 +92,36 @@ const formatTextForWord = (text, options = {}) => {
 const app = express();
 app.use(cors());
 
-// Compression GZIP haute performance asynchrone (évite de bloquer le thread CPU principal)
-const staticGzipCache = new Map();
-const STATIC_STAT_TTL_MS = 10000;
+// Compression Brotli + GZIP haute performance (cache mémoire statique + async JSON)
+const staticCompressedCache = new Map();
+const STATIC_STAT_TTL_MS = 30000;
 const STATIC_MIME_MAP = {
   '.js': 'application/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.html': 'text/html; charset=utf-8',
-  '.svg': 'image/svg+xml; charset=utf-8'
+  '.svg': 'image/svg+xml; charset=utf-8',
+  '.json': 'application/json; charset=utf-8'
 };
 
 app.use((req, res, next) => {
-  const acceptEncoding = req.headers['accept-encoding'] || '';
-  if (!acceptEncoding.includes('gzip')) return next();
+  const acceptEncoding = String(req.headers['accept-encoding'] || '');
+  const supportsBrotli = typeof zlib.brotliCompressSync === 'function' && acceptEncoding.includes('br');
+  const supportsGzip = acceptEncoding.includes('gzip');
+  if (!supportsBrotli && !supportsGzip) return next();
 
-  // Cache GZIP en mémoire vive pour les gros fichiers statiques (script.js, style.css, index.html)
+  // Cache Brotli + GZIP en mémoire vive pour les gros fichiers statiques (script.js, style.css, index.html)
   if (req.method === 'GET' && !req.path.startsWith('/api/')) {
     const cleanRel = req.path === '/' ? 'index.html' : req.path.replace(/^\/+/, '');
     if (/\.(js|css|html|svg)$/i.test(cleanRel) && !cleanRel.includes('..')) {
-      const fullPath = path.join(__dirname, '..', 'public', cleanRel);
+      const publicRoot = path.resolve(__dirname, '..', 'public');
+      const fullPath = path.resolve(publicRoot, cleanRel);
+      if (!fullPath.startsWith(publicRoot + path.sep)) return next();
       try {
         const now = Date.now();
-        let cached = staticGzipCache.get(fullPath);
+        let cached = staticCompressedCache.get(fullPath);
         if (!cached || (now - cached.checkedAt) > STATIC_STAT_TTL_MS) {
           if (!fs.existsSync(fullPath)) {
-            staticGzipCache.delete(fullPath);
+            staticCompressedCache.delete(fullPath);
             return next();
           }
           const stat = fs.statSync(fullPath);
@@ -125,9 +134,14 @@ app.use((req, res, next) => {
               etag,
               checkedAt: now,
               ext: path.extname(cleanRel).toLowerCase(),
-              gzipped: zlib.gzipSync(rawBuf, { level: zlib.constants.Z_BEST_SPEED })
+              gzipped: zlib.gzipSync(rawBuf, { level: 6 }),
+              brotli: typeof zlib.brotliCompressSync === 'function'
+                ? zlib.brotliCompressSync(rawBuf, {
+                    params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 5 }
+                  })
+                : null
             };
-            staticGzipCache.set(fullPath, cached);
+            staticCompressedCache.set(fullPath, cached);
           } else {
             cached.checkedAt = now;
           }
@@ -136,39 +150,49 @@ app.use((req, res, next) => {
           res.statusCode = 304;
           return res.end();
         }
+        const useBr = supportsBrotli && cached.brotli;
         res.setHeader('Content-Type', STATIC_MIME_MAP[cached.ext] || 'application/octet-stream');
-        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Content-Encoding', useBr ? 'br' : 'gzip');
         res.setHeader('Vary', 'Accept-Encoding');
         res.setHeader('ETag', cached.etag);
-        res.setHeader('Cache-Control', cached.ext === '.html' ? 'no-cache' : 'public, max-age=300');
-        return res.send(cached.gzipped);
+        res.setHeader(
+          'Cache-Control',
+          cached.ext === '.html' ? 'no-cache' : 'public, max-age=600, stale-while-revalidate=3600'
+        );
+        return res.send(useBr ? cached.brotli : cached.gzipped);
       } catch (e) {}
     }
   }
 
-  // Compression asynchrone des réponses JSON volumineuses (/api/*) sur le threadpool libuv
-  const origJson = res.json.bind(res);
-  res.json = function (body) {
-    if (res.headersSent) return res;
-    try {
-      const jsonStr = JSON.stringify(body);
-      if (jsonStr && jsonStr.length > 2048) {
-        const buf = Buffer.from(jsonStr, 'utf8');
-        zlib.gzip(buf, { level: zlib.constants.Z_BEST_SPEED }, (err, compressed) => {
-          if (res.headersSent) return;
-          if (err || !compressed) {
-            return origJson(body);
-          }
-          res.setHeader('Content-Type', 'application/json; charset=utf-8');
-          res.setHeader('Content-Encoding', 'gzip');
-          res.setHeader('Vary', 'Accept-Encoding');
-          res.end(compressed);
-        });
-        return res;
-      }
-    } catch (e) {}
-    return origJson(body);
-  };
+  // Compression asynchrone des réponses JSON volumineuses (/api/*) sur le threadpool libuv (sans double stringify)
+  if (supportsGzip) {
+    const origJson = res.json.bind(res);
+    res.json = function (body) {
+      if (res.headersSent) return res;
+      try {
+        const jsonStr = JSON.stringify(body);
+        if (jsonStr === undefined) return origJson(body);
+        if (jsonStr.length > 1536) {
+          const buf = Buffer.from(jsonStr, 'utf8');
+          zlib.gzip(buf, { level: zlib.constants.Z_BEST_SPEED }, (err, compressed) => {
+            if (res.headersSent) return;
+            if (err || !compressed) {
+              res.setHeader('Content-Type', 'application/json; charset=utf-8');
+              return res.end(jsonStr);
+            }
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            res.setHeader('Content-Encoding', 'gzip');
+            res.setHeader('Vary', 'Accept-Encoding');
+            res.end(compressed);
+          });
+          return res;
+        }
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        return res.end(jsonStr);
+      } catch (e) {}
+      return origJson(body);
+    };
+  }
   next();
 });
 
@@ -180,7 +204,7 @@ app.use(fileUpload());
 const publicPath = path.join(__dirname, '..', 'public');
 
 // 1. On dit à Express de rendre accessibles les fichiers statiques (CSS, JS, Images)
-app.use(express.static(publicPath, { maxAge: '5m', etag: true }));
+app.use(express.static(publicPath, { maxAge: '1h', etag: true }));
 
 // 2. Route pour la page d'accueil (Health Check de Railway)
 app.get('/', (req, res) => {
@@ -367,40 +391,93 @@ function createDefaultWordTemplateZip() {
   return zip.generate({ type: 'nodebuffer', compression: 'DEFLATE' });
 }
 
+// Cache mémoire haute performance pour les modèles Word (évite de retélécharger sur chaque requête)
+const TEMPLATE_CACHE_TTL_MS = 30 * 60 * 1000;
+let _lessonTemplateCache = { url: null, buf: null, isCustom: false, expiresAt: 0 };
+let _lessonTemplateInFlight = null;
+let _wordTemplateCache = { url: null, buf: null, expiresAt: 0 };
+let _wordTemplateInFlight = null;
+
 async function getLessonTemplateBuffer() {
-  const url = process.env.LESSON_TEMPLATE_URL || LESSON_TEMPLATE_URL;
-  if (url && typeof url === 'string' && url.trim().startsWith('http')) {
-    try {
-      console.log(`📡 Téléchargement modèle leçon depuis: ${url}`);
-      const resp = await fetch(url);
-      if (resp.ok) {
-        const buf = Buffer.from(await resp.arrayBuffer());
-        if (buf && buf.length > 100) return buf;
-      }
-      console.warn(`⚠️ Téléchargement modèle leçon échoué (HTTP ${resp.status}), utilisation du modèle intégré de secours.`);
-    } catch (err) {
-      console.warn(`⚠️ Exception téléchargement modèle leçon: ${err.message}, utilisation du modèle intégré.`);
-    }
+  const url = (process.env.LESSON_TEMPLATE_URL || LESSON_TEMPLATE_URL || '').trim();
+  const now = Date.now();
+  if (_lessonTemplateCache.buf && _lessonTemplateCache.url === url && now < _lessonTemplateCache.expiresAt) {
+    return _lessonTemplateCache.buf;
   }
-  return createDefaultLessonTemplateZip();
+  if (_lessonTemplateInFlight) return _lessonTemplateInFlight;
+
+  _lessonTemplateInFlight = (async () => {
+    if (url && url.startsWith('http')) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      try {
+        console.log(`📡 Téléchargement modèle leçon (mis en cache 30 min) depuis: ${url}`);
+        const resp = await fetch(url, { redirect: 'follow', signal: controller.signal });
+        if (resp.ok) {
+          const buf = Buffer.from(await resp.arrayBuffer());
+          if (buf && buf.length > 100) {
+            _lessonTemplateCache = { url, buf, isCustom: true, expiresAt: Date.now() + TEMPLATE_CACHE_TTL_MS };
+            return buf;
+          }
+        }
+        console.warn(`⚠️ Téléchargement modèle leçon échoué (HTTP ${resp.status}), utilisation du modèle intégré de secours.`);
+      } catch (err) {
+        console.warn(`⚠️ Exception téléchargement modèle leçon: ${err.message}, utilisation du modèle intégré.`);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    const fallbackBuf = createDefaultLessonTemplateZip();
+    _lessonTemplateCache = { url, buf: fallbackBuf, isCustom: false, expiresAt: Date.now() + 5 * 60 * 1000 };
+    return fallbackBuf;
+  })();
+
+  try {
+    return await _lessonTemplateInFlight;
+  } finally {
+    _lessonTemplateInFlight = null;
+  }
 }
 
 async function getWordTemplateBuffer() {
-  const url = process.env.WORD_TEMPLATE_URL || WORD_TEMPLATE_URL;
-  if (url && typeof url === 'string' && url.trim().startsWith('http')) {
-    try {
-      console.log(`📡 Téléchargement modèle hebdo depuis: ${url}`);
-      const resp = await fetch(url);
-      if (resp.ok) {
-        const buf = Buffer.from(await resp.arrayBuffer());
-        if (buf && buf.length > 100) return buf;
-      }
-      console.warn(`⚠️ Téléchargement modèle hebdo échoué (HTTP ${resp.status}), utilisation du modèle intégré de secours.`);
-    } catch (err) {
-      console.warn(`⚠️ Exception téléchargement modèle hebdo: ${err.message}, utilisation du modèle intégré.`);
-    }
+  const url = (process.env.WORD_TEMPLATE_URL || WORD_TEMPLATE_URL || '').trim();
+  const now = Date.now();
+  if (_wordTemplateCache.buf && _wordTemplateCache.url === url && now < _wordTemplateCache.expiresAt) {
+    return _wordTemplateCache.buf;
   }
-  return createDefaultWordTemplateZip();
+  if (_wordTemplateInFlight) return _wordTemplateInFlight;
+
+  _wordTemplateInFlight = (async () => {
+    if (url && url.startsWith('http')) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      try {
+        console.log(`📡 Téléchargement modèle hebdo (mis en cache 30 min) depuis: ${url}`);
+        const resp = await fetch(url, { redirect: 'follow', signal: controller.signal });
+        if (resp.ok) {
+          const buf = Buffer.from(await resp.arrayBuffer());
+          if (buf && buf.length > 100) {
+            _wordTemplateCache = { url, buf, expiresAt: Date.now() + TEMPLATE_CACHE_TTL_MS };
+            return buf;
+          }
+        }
+        console.warn(`⚠️ Téléchargement modèle hebdo échoué (HTTP ${resp.status}), utilisation du modèle intégré de secours.`);
+      } catch (err) {
+        console.warn(`⚠️ Exception téléchargement modèle hebdo: ${err.message}, utilisation du modèle intégré.`);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    const fallbackBuf = createDefaultWordTemplateZip();
+    _wordTemplateCache = { url, buf: fallbackBuf, expiresAt: Date.now() + 5 * 60 * 1000 };
+    return fallbackBuf;
+  })();
+
+  try {
+    return await _wordTemplateInFlight;
+  } finally {
+    _wordTemplateInFlight = null;
+  }
 }
 
 // Configuration IA Providers (GROQ et GEMINI)
@@ -1662,7 +1739,9 @@ async function connectToDatabase() {
         connectTimeoutMS: 5000,
         serverSelectionTimeoutMS: 5000,
         maxPoolSize: 20,
-        minPoolSize: 2
+        minPoolSize: 2,
+        maxIdleTimeMS: 60000,
+        compressors: ['zlib']
       });
       await client.connect();
       const db = client.db();
@@ -3669,7 +3748,16 @@ app.post('/api/my-teacher-photo', async (req, res) => {
 // GESTION ET CONFIGURATION DES SEMAINES ET DATES DU CALENDRIER SCOLAIRE
 // ============================================================================
 
-async function loadWeeksConfigurationFromDb(db) {
+let _weeksConfigMemoryCache = { data: null, expiresAt: 0 };
+function invalidateWeeksConfigCache() {
+  _weeksConfigMemoryCache = { data: null, expiresAt: 0 };
+}
+
+async function loadWeeksConfigurationFromDb(db, bypassCache = false) {
+  const now = Date.now();
+  if (!bypassCache && _weeksConfigMemoryCache.data && now < _weeksConfigMemoryCache.expiresAt) {
+    return _weeksConfigMemoryCache.data;
+  }
   try {
     const configDoc = await db.collection('settings').findOne({ _id: 'weeks_configuration' });
     const sectionsConfig = {};
@@ -3735,10 +3823,12 @@ async function loadWeeksConfigurationFromDb(db) {
       };
     }
 
-    return {
+    const result = {
       sections: sectionsConfig,
       weeks: sectionsConfig.garcons
     };
+    _weeksConfigMemoryCache = { data: result, expiresAt: Date.now() + 60 * 1000 };
+    return result;
   } catch (err) {
     console.error('Erreur chargement weeks_configuration:', err);
     const fallbackSections = {};
@@ -3752,11 +3842,12 @@ async function loadWeeksConfigurationFromDb(db) {
 app.get(['/api/weeks-config', '/api/admin/weeks-config'], async (req, res) => {
   try {
     const db = await connectToDatabase();
-    const { sections, weeks } = await loadWeeksConfigurationFromDb(db);
+    const { sections, weeks } = await loadWeeksConfigurationFromDb(db, req.query.force === 'true');
     const requestedSection = String(req.query.section || '').toLowerCase().trim();
     const activeSection = SCHOOL_SECTIONS.includes(requestedSection) ? requestedSection : 'garcons';
     const sectionWeeks = (sections && sections[activeSection]) ? sections[activeSection] : (weeks || defaultWeeksConfig);
 
+    res.setHeader('Cache-Control', 'public, max-age=30');
     res.status(200).json({
       success: true,
       section: activeSection,
@@ -3782,6 +3873,7 @@ app.get(['/api/weeks-config', '/api/admin/weeks-config'], async (req, res) => {
 
 app.post(['/api/admin/weeks-config', '/api/weeks-config'], async (req, res) => {
   try {
+    invalidateWeeksConfigCache();
     const db = await connectToDatabase();
     const {
       section: rawSection,
@@ -13188,6 +13280,7 @@ ${jsonStructure}`;
             jour,
             filename,
             fileBuffer: buf,
+            aiData,
             createdAt: new Date(),
             rowData
           }
@@ -13638,6 +13731,7 @@ app.post('/api/generate-multiple-ai-lesson-plans', async (req, res) => {
                   jour,
                   filename: docFilename,
                   fileBuffer: docBuffer,
+                  aiData: jsonData,
                   createdAt: new Date(),
                   rowData
                 }
@@ -13782,6 +13876,323 @@ Généré par le système de gestion des plans hebdomadaires
 app.post('/api/generate-weekly-lesson-plans', async (req, res) => {
   req.body.rowsData = req.body.rowsData || req.body.data || req.body.rows || [];
   return app._router.handle(req, res, () => {});
+});
+
+// ============================================================================
+// EXPORT HTML IMPRIMABLE A4 DES PLANS DE LEÇONS (1 SEUL FICHIER HTML / ENSEIGNANT)
+// Conserve exactement le design du plan de leçon Word + en-tête officiel Drive
+// ============================================================================
+app.post('/api/generate-lesson-plans-html', async (req, res) => {
+  try {
+    const rowsData = req.body.rowsData || req.body.rows || req.body.data || [];
+    const week = req.body.week;
+    if (!Array.isArray(rowsData) || rowsData.length === 0 || !week) {
+      return res.status(400).json({ message: "Données invalides ou vides." });
+    }
+    if (rowsData.length > 500) {
+      return res.status(400).json({ message: "Trop de lignes demandées simultanément (maximum 500)." });
+    }
+
+    const weekNumber = Number(week);
+    if (isNaN(weekNumber) || weekNumber < 1 || weekNumber > 52) {
+      return res.status(400).json({ message: "Numéro de semaine invalide." });
+    }
+
+    const rawSection = req.body.section || 'garcons';
+    const batchSection = ['garcons', 'filles', 'primaire', 'maternelle'].includes(String(rawSection).toLowerCase())
+      ? String(rawSection).toLowerCase()
+      : 'garcons';
+    const sectionLabels = {
+      garcons: 'Section Garçons',
+      filles: 'Section Filles',
+      primaire: 'Section Primaire',
+      maternelle: 'Section Maternelle'
+    };
+
+    const sampleClass = (rowsData[0] && (rowsData[0][findKey(rowsData[0], 'Classe')] || rowsData[0].Classe)) || '';
+    const batchDisplayWeekNumber = getEffectiveDisplayWeekServer(batchSection, weekNumber, req.body.displayWeek, sampleClass);
+
+    const db = await connectToDatabase();
+    const [specialDays, headerImageUri, templateBuffer] = await Promise.all([
+      db.collection('special_days').find({
+        $or: [{ week: weekNumber }, { week: String(weekNumber) }]
+      }).toArray(),
+      getOfficialLessonHeaderDataUri(),
+      getLessonTemplateBuffer().catch(() => null)
+    ]);
+
+    const hasCustomWordTemplate = Boolean(_lessonTemplateCache && _lessonTemplateCache.isCustom && templateBuffer);
+
+    // Filtrer les lignes valides (hors jours fériés)
+    const validRows = [];
+    for (let i = 0; i < rowsData.length; i++) {
+      const rowData = rowsData[i];
+      if (!rowData || typeof rowData !== 'object') continue;
+      if (isHolidayRowServer(rowData, specialDays, weekNumber, batchSection)) continue;
+      validRows.push(rowData);
+    }
+
+    if (validRows.length === 0) {
+      return res.status(400).json({
+        isHoliday: true,
+        message: "Toutes les séances sélectionnées correspondent à des jours fériés ou chômés."
+      });
+    }
+
+    // Pré-charger les fiches existantes en MongoDB pour réutiliser leur contenu / modèle Word
+    const lessonPlanCache = new Map();
+    try {
+      const existingPlans = await db.collection('lessonPlans').find({ week: weekNumber }).toArray();
+      existingPlans.forEach(p => {
+        if (p._id) lessonPlanCache.set(String(p._id), p);
+        const key = `${p.week}_${String(p.enseignant || '').trim().toLowerCase()}_${String(p.classe || '').trim().toLowerCase()}_${String(p.matiere || '').trim().toLowerCase()}_${String(p.periode || '').trim().toLowerCase()}`;
+        lessonPlanCache.set(key, p);
+      });
+    } catch (e) {}
+
+    const groqKeys = getAllGroqApiKeys();
+    const geminiKeys = getAllGeminiApiKeys();
+    const datesNode = getSectionWeekDates(batchSection, weekNumber);
+    const daySortOrder = { dimanche: 1, lundi: 2, mardi: 3, mercredi: 4, jeudi: 5, vendredi: 6, samedi: 7 };
+
+    // Regrouper par enseignant (un seul HTML par enseignant pour toute sa semaine)
+    const teacherGroups = new Map();
+
+    for (let i = 0; i < validRows.length; i++) {
+      const rowData = validRows[i];
+      const enseignant = String(rowData[findKey(rowData, 'Enseignant')] || rowData.Enseignant || 'Enseignant').trim();
+      const classe = String(rowData[findKey(rowData, 'Classe')] || rowData.Classe || 'Classe').trim();
+      const matiere = String(rowData[findKey(rowData, 'Matière')] || rowData.Matière || 'Matière').trim();
+      let lecon = String(rowData[findKey(rowData, 'Leçon')] || rowData.Leçon || '').trim();
+      const jour = String(rowData[findKey(rowData, 'Jour')] || rowData.Jour || '').trim();
+      const seance = String(rowData[findKey(rowData, 'Période')] || rowData[findKey(rowData, 'Séance')] || rowData.Période || `${i + 1}`).trim();
+      const support = String(rowData[findKey(rowData, 'Support')] || rowData['Support / Matériel'] || 'Non spécifié').trim();
+      const travaux = String(rowData[findKey(rowData, 'Travaux de classe')] || rowData[findKey(rowData, 'Travaux')] || 'Non spécifié').trim();
+      const devoirsPrevus = String(rowData[findKey(rowData, 'Devoirs')] || rowData['Devoirs prévus'] || 'Non spécifié').trim();
+
+      if (!lecon || lecon.length < 2 || lecon === '-' || lecon.toLowerCase() === 'aucun') {
+        lecon = matiere ? `Séance de ${matiere} - ${classe}` : `Séance pédagogique (${classe})`;
+      }
+
+      const rowDisplayWeek = getEffectiveDisplayWeekServer(rowData._section || batchSection, weekNumber, req.body.displayWeek, classe);
+
+      let formattedDate = '';
+      if (jour && datesNode?.start) {
+        const weekStartDateNode = new Date(datesNode.start + 'T00:00:00Z');
+        if (!isNaN(weekStartDateNode.getTime())) {
+          const dayName = extractDayNameFromString(jour);
+          if (dayName) {
+            const dateOfDay = getDateForDayNameNode(weekStartDateNode, dayName);
+            if (dateOfDay) formattedDate = formatDateFrenchNode(dateOfDay);
+          }
+        }
+      }
+
+      // Chercher une fiche existante en cache DB
+      const possibleIds = [
+        rowData.lessonPlanId,
+        `${batchSection}_${weekNumber}_${enseignant}_${classe}_${matiere}_${seance}_${jour}`.replace(/\s+/g, '_'),
+        `${weekNumber}_${enseignant}_${classe}_${matiere}_${seance}_${jour}`.replace(/\s+/g, '_')
+      ].filter(Boolean);
+
+      let cachedPlan = null;
+      for (const pid of possibleIds) {
+        if (lessonPlanCache.has(pid)) {
+          cachedPlan = lessonPlanCache.get(pid);
+          break;
+        }
+      }
+      if (!cachedPlan) {
+        const matchKey = `${weekNumber}_${enseignant.toLowerCase()}_${classe.toLowerCase()}_${matiere.toLowerCase()}_${seance.toLowerCase()}`;
+        if (lessonPlanCache.has(matchKey)) cachedPlan = lessonPlanCache.get(matchKey);
+      }
+
+      let docxBuffer = null;
+      let jsonData = null;
+
+      if (cachedPlan && !req.body.forceRegenerate) {
+        const cachedLec = String(cachedPlan.rowData?.[findKey(cachedPlan.rowData, 'Leçon')] || cachedPlan.rowData?.Leçon || cachedPlan.lecon || '').trim().toLowerCase();
+        if (cachedLec && cachedLec === lecon.toLowerCase()) {
+          if (cachedPlan.aiData && typeof cachedPlan.aiData === 'object') {
+            jsonData = cachedPlan.aiData;
+          }
+          if (cachedPlan.fileBuffer) {
+            const rawBuf = cachedPlan.fileBuffer;
+            let b = Buffer.isBuffer(rawBuf) ? rawBuf : null;
+            if (!b && rawBuf && typeof rawBuf.value === 'function') b = rawBuf.value(true);
+            if (!b && rawBuf && rawBuf.buffer) b = Buffer.isBuffer(rawBuf.buffer) ? rawBuf.buffer : Buffer.from(rawBuf.buffer);
+            if (!b && rawBuf) b = Buffer.from(rawBuf);
+            if (b && b.length > 200) docxBuffer = b;
+          }
+        }
+      }
+
+      if (!jsonData && !docxBuffer) {
+        if ((groqKeys.length > 0 || geminiKeys.length > 0) && validRows.length <= 12) {
+          const jsonStructure = `{"TitreUnite":"un titre d'unité pertinent pour la leçon","Methodes":"liste des méthodes d'enseignement","Outils":"liste des outils de travail","Objectifs":"une liste concise des objectifs d'apprentissage (compétences, connaissances), séparés par des sauts de ligne (\\\\n). Commence chaque objectif par un tiret (-).","etapes":[{"phase":"Introduction","duree":"5 min","activite":"Description de l'activité d'introduction."},{"phase":"Activité Principale","duree":"25 min","activite":"Description de l'activité principale intégrant les travaux de classe et le support."},{"phase":"Synthèse","duree":"10 min","activite":"Vérification des acquis et synthèse."},{"phase":"Clôture","duree":"5 min","activite":"Résumé rapide et annonce des devoirs."}],"Ressources":"ressources spécifiques.","Devoirs":"devoirs prévus.","DiffLents":"aide apprenants en difficulté.","DiffTresPerf":"défi apprenants performants.","DiffTous":"différenciation classe entière."}`;
+          const lessonLang = detectLessonLanguage(enseignant, matiere, lecon, travaux);
+          const prompt = lessonLang === 'ar'
+            ? `أعد فقط JSON صالحًا بدون Markdown لدرس: [${lecon}]، المادة: ${matiere}، الفصل: ${classe}، أعمال الصف: ${travaux}، السند: ${support}، الواجبات: ${devoirsPrevus}.\n${jsonStructure}`
+            : lessonLang === 'en'
+            ? `Return ONLY valid JSON with no markdown for Subject: ${matiere}, Class: ${classe}, Lesson: [${lecon}], Classwork: ${travaux}, Support: ${support}, Homework: ${devoirsPrevus}.\n${jsonStructure}`
+            : `Renvoie UNIQUEMENT du JSON valide sans markdown pour Matière : ${matiere}, Classe : ${classe}, Leçon : « ${lecon} », Travaux : ${travaux}, Support : ${support}, Devoirs : ${devoirsPrevus}.\n${jsonStructure}`;
+          try {
+            const aiPromise = callAiWithKeyRotation(prompt, `HTML Lesson #${i + 1}/${validRows.length} (${enseignant})`);
+            const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('Délai IA dépassé')), 4000));
+            const { content: rawContent } = await Promise.race([aiPromise, timeoutPromise]);
+            const cleanedJson = rawContent.replace(/```json\n?|```\n?/g, '').trim();
+            const parsed = JSON.parse(cleanedJson);
+            if (parsed && (parsed.TitreUnite || parsed.Objectifs || parsed.etapes)) {
+              jsonData = parsed;
+            }
+          } catch (aiErr) {
+            jsonData = null;
+          }
+        }
+        if (!jsonData) {
+          jsonData = generatePedagogicalFallbackData(matiere, classe, lecon, enseignant, travaux, support, devoirsPrevus);
+        }
+      }
+
+      if (!jsonData) {
+        jsonData = generatePedagogicalFallbackData(matiere, classe, lecon, enseignant, travaux, support, devoirsPrevus);
+      }
+
+      const minutageString = Array.isArray(jsonData.etapes)
+        ? jsonData.etapes.map(e => `${e.phase || ''} (${e.duree || ''})`).join('\n')
+        : '';
+      const contenuString = Array.isArray(jsonData.etapes)
+        ? jsonData.etapes.map(e => `▶ ${e.phase || ''} (${e.duree || ''}):\n${e.activite || ''}`).join('\n\n')
+        : '';
+
+      const lessonItem = {
+        TitreUnite: jsonData.TitreUnite || '',
+        Methodes: jsonData.Methodes || '',
+        Outils: jsonData.Outils || '',
+        Objectifs: jsonData.Objectifs || '',
+        etapes: Array.isArray(jsonData.etapes) ? jsonData.etapes : [],
+        Ressources: jsonData.Ressources || '',
+        Devoirs: jsonData.Devoirs || devoirsPrevus,
+        DiffLents: jsonData.DiffLents || '',
+        DiffTresPerf: jsonData.DiffTresPerf || '',
+        DiffTous: jsonData.DiffTous || '',
+        Semaine: rowDisplayWeek,
+        semaine: rowDisplayWeek,
+        Jour: jour,
+        Classe: classe,
+        Matiere: matiere,
+        Lecon: lecon,
+        Seance: seance,
+        NomEnseignant: enseignant,
+        Date: formattedDate,
+        Deroulement: minutageString,
+        Contenu: contenuString,
+        Minutage: minutageString,
+        docxBuffer: null
+      };
+
+      // Si un modèle Word personnalisé (LESSON_TEMPLATE_URL) est actif et pas encore de docxBuffer, le rendre pour préserver 100% sa structure Word !
+      if (!docxBuffer && hasCustomWordTemplate && templateBuffer) {
+        try {
+          const zip = new PizZip(templateBuffer);
+          const doc = new Docxtemplater(zip, { paragraphLoop: true, linebreaks: true, nullGetter: () => '' });
+          doc.render(lessonItem);
+          docxBuffer = doc.getZip().generate({ type: 'nodebuffer', compression: 'DEFLATE' });
+        } catch (tplErr) {
+          docxBuffer = null;
+        }
+      }
+      lessonItem.docxBuffer = docxBuffer;
+
+      const dayClean = String(extractDayNameFromString(jour) || jour).toLowerCase().trim();
+      const dayRank = daySortOrder[dayClean] || 99;
+      const periodMatch = seance.match(/\d+/);
+      const periodRank = periodMatch ? parseInt(periodMatch[0], 10) : 99;
+      lessonItem._sortDay = dayRank;
+      lessonItem._sortPeriod = periodRank;
+
+      const teacherKeyNorm = enseignant.toLowerCase();
+      if (!teacherGroups.has(teacherKeyNorm)) {
+        teacherGroups.set(teacherKeyNorm, { teacherName: enseignant, lessons: [] });
+      }
+      teacherGroups.get(teacherKeyNorm).lessons.push(lessonItem);
+    }
+
+    // Trier les fiches de chaque enseignant chronologiquement (Jour -> Période -> Classe)
+    for (const group of teacherGroups.values()) {
+      group.lessons.sort((a, b) => {
+        if (a._sortDay !== b._sortDay) return a._sortDay - b._sortDay;
+        if (a._sortPeriod !== b._sortPeriod) return a._sortPeriod - b._sortPeriod;
+        return String(a.Classe || '').localeCompare(String(b.Classe || ''), 'fr');
+      });
+    }
+
+    const groupsList = Array.from(teacherGroups.values());
+
+    // Cas 1 : Un seul enseignant -> téléchargement direct d'UN SEUL fichier .html imprimable A4
+    if (groupsList.length === 1) {
+      const grp = groupsList[0];
+      const htmlContent = buildTeacherWeeklyLessonPlansHtml({
+        teacherName: grp.teacherName,
+        weekDisplay: batchDisplayWeekNumber,
+        sectionLabel: sectionLabels[batchSection] || batchSection,
+        lessons: grp.lessons,
+        headerImageUri
+      });
+      const teacherClean = sanitizeForFilename(grp.teacherName || 'Enseignant');
+      const htmlFilename = `Plan_de_lecon-${teacherClean}-semaine(${batchDisplayWeekNumber}).html`;
+      const asciiName = htmlFilename.replace(/[^\x20-\x7E]/g, '_');
+
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(htmlFilename)}`);
+      res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
+      return res.send(htmlContent);
+    }
+
+    // Cas 2 : Plusieurs enseignants -> archive ZIP contenant UN fichier .html imprimable A4 PAR ENSEIGNANT
+    const zipFilename = `Plans_Lecons_HTML_A4_Semaine_${batchDisplayWeekNumber}_${groupsList.length}_enseignants.zip`;
+    const cleanAsciiZip = zipFilename.replace(/[^\x20-\x7E]/g, '_');
+
+    const archive = archiver('zip', { zlib: { level: 6 } });
+    archive.on('error', (err) => {
+      console.error('[HTML Lesson Plans ZIP error]:', err);
+      if (!res.headersSent) {
+        res.status(500).json({ message: `Erreur archivage HTML: ${err.message}` });
+      }
+    });
+
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${cleanAsciiZip}"; filename*=UTF-8''${encodeURIComponent(zipFilename)}`);
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
+    archive.pipe(res);
+
+    const usedNames = new Set();
+    for (const grp of groupsList) {
+      const htmlContent = buildTeacherWeeklyLessonPlansHtml({
+        teacherName: grp.teacherName,
+        weekDisplay: batchDisplayWeekNumber,
+        sectionLabel: sectionLabels[batchSection] || batchSection,
+        lessons: grp.lessons,
+        headerImageUri
+      });
+      const teacherClean = sanitizeForFilename(grp.teacherName || 'Enseignant');
+      let entryName = `Plan_de_lecon-${teacherClean}-semaine(${batchDisplayWeekNumber}).html`;
+      let counter = 2;
+      while (usedNames.has(entryName.toLowerCase())) {
+        entryName = `Plan_de_lecon-${teacherClean}_${counter}-semaine(${batchDisplayWeekNumber}).html`;
+        counter++;
+      }
+      usedNames.add(entryName.toLowerCase());
+      archive.append(Buffer.from(htmlContent, 'utf8'), { name: entryName });
+    }
+
+    archive.finalize();
+  } catch (error) {
+    console.error('❌ Erreur serveur /api/generate-lesson-plans-html:', error);
+    if (!res.headersSent) {
+      res.status(500).json({ message: `Erreur lors de la génération HTML des plans de leçon: ${error.message}` });
+    }
+  }
 });
 
 // Télécharger un plan de leçon depuis MongoDB

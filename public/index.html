@@ -9,6 +9,8 @@
     <meta property="og:description" content="Suivi des plans hebdomadaires, devoirs, espace parent bilingue (arabe/français), messagerie enseignants et gestion des élèves">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
+    <link rel="preload" href="style.css" as="style">
     <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css"
         integrity="sha512-9usAa10IRO0HhonpyAIVpjrylPvoDwiPUiKdWk5t3PyolY1cOd4DSE0Ga+ri4AuTroPR5aQvXU9xC6qOPnzFeg=="
@@ -1921,8 +1923,11 @@
                             Sélectionnez un ou plusieurs enseignants pour lancer le téléchargement
                         </div>
                         <div style="display: flex; justify-content: center; gap: 10px; flex-wrap: wrap;">
-                            <button id="downloadSelectedTeachersZipBtn" onclick="downloadSelectedTeachersLessonPlansZip()" class="action-button pro-button" disabled style="background: linear-gradient(135deg, #0D9488, #059669); color: white; padding: 11px 24px; font-size: 0.98rem; font-weight: 700; border-radius: 8px; box-shadow: 0 4px 12px rgba(13,148,136,0.3);">
-                                <i class="fas fa-file-archive"></i> Télécharger les Plans des Enseignants Sélectionnés (.ZIP)
+                            <button id="downloadSelectedTeachersHtmlBtn" onclick="downloadSelectedTeachersLessonPlansHtml()" class="action-button pro-button" disabled style="background: linear-gradient(135deg, #1D4ED8, #1E3A8A); color: white; padding: 11px 22px; font-size: 0.96rem; font-weight: 700; border-radius: 8px; box-shadow: 0 4px 12px rgba(29,78,216,0.3);">
+                                <i class="fas fa-print"></i> Télécharger HTML Imprimable A4 (1 HTML / Enseignant)
+                            </button>
+                            <button id="downloadSelectedTeachersZipBtn" onclick="downloadSelectedTeachersLessonPlansZip()" class="action-button pro-button" disabled style="background: linear-gradient(135deg, #0D9488, #059669); color: white; padding: 11px 22px; font-size: 0.96rem; font-weight: 700; border-radius: 8px; box-shadow: 0 4px 12px rgba(13,148,136,0.3);">
+                                <i class="fas fa-file-archive"></i> Télécharger Word (.ZIP)
                             </button>
                             <button onclick="closeLessonPlanModal()" class="pro-button" style="padding: 11px 20px; font-size: 0.95rem; border-radius: 8px; background: #F1F5F9; border: 1px solid #CBD5E1; cursor: pointer;">
                                 <i class="fas fa-times"></i> Fermer
@@ -1982,8 +1987,11 @@
                             Sélectionnez au moins une classe et une matière
                         </div>
                         <div style="display: flex; justify-content: center; gap: 10px; flex-wrap: wrap;">
+                            <button id="downloadSelectedClassesHtmlBtn" onclick="downloadSelectedClassesLessonPlansHtml()" class="action-button pro-button" disabled style="background: linear-gradient(135deg, #1D4ED8, #1E3A8A); color: white; padding: 11px 22px; font-size: 0.95rem; font-weight: 700; border-radius: 8px; box-shadow: 0 4px 12px rgba(29,78,216,0.3);">
+                                <i class="fas fa-print"></i> Télécharger HTML Imprimable A4 (Par Enseignant)
+                            </button>
                             <button id="generateAllLessonPlansBtn" onclick="startGenerateAllLessonPlans()" class="action-button pro-button success-button" disabled style="padding: 11px 24px; font-size: 0.95rem;">
-                                <i class="fas fa-robot"></i> Générer Plans de Leçon IA
+                                <i class="fas fa-robot"></i> Générer Plans de Leçon IA (Word)
                             </button>
                             <button onclick="closeLessonPlanModal()" class="pro-button" style="padding: 11px 20px; font-size: 0.95rem; border-radius: 8px; background: #F1F5F9; border: 1px solid #CBD5E1; cursor: pointer;">
                                 <i class="fas fa-times"></i> Annuler
@@ -2124,7 +2132,10 @@
                                 <i class="fas fa-layer-group" style="color:#2563EB;"></i> Par Classes / Matières
                             </button>
                             <button id="openTeachersBulkDownloadBtn" onclick="openLessonPlanModal('teachers'); closeActionDropdown();">
-                                <i class="fas fa-users-cog" style="color:#059669;"></i> Par Enseignants (ZIP)
+                                <i class="fas fa-users-cog" style="color:#059669;"></i> Par Enseignants (Word ZIP)
+                            </button>
+                            <button id="openTeachersHtmlDownloadBtn" onclick="openLessonPlanModal('teachers'); closeActionDropdown();">
+                                <i class="fas fa-print" style="color:#1D4ED8;"></i> Plans HTML Imprimable A4 (1 HTML / Enseignant)
                             </button>
                         </div>
                     </div>
@@ -3618,9 +3629,9 @@
         </div>
     </div>
 
-    <script src="notifications.js"></script>
-    <script src="lesson_functions_new.js"></script>
-    <script src="script.js"></script>
+    <script src="notifications.js" defer></script>
+    <script src="lesson_functions_new.js" defer></script>
+    <script src="script.js" defer></script>
 
     <!-- BANNIÈRE TOAST DE NOTIFICATION POUR ÉVALUATION DES DEVOIRS (ENSEIGNANTS) -->
     <div id="teacherHwEvalToastBanner" style="display:none; position:fixed; bottom:24px; right:24px; z-index:10020; max-width:410px; width:calc(100% - 32px); background:#FFFFFF; border:1.5px solid #F59E0B; border-radius:16px; box-shadow:0 16px 40px rgba(15,23,42,0.18); padding:16px 18px; animation:parentCardPopIn 0.3s cubic-bezier(0.16,1,0.3,1);">

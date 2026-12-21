@@ -5138,9 +5138,9 @@ body.parent-mode-active {
 }
 
 body.parent-mode-active .main-header-container {
-    background: rgba(255, 255, 255, 0.88) !important;
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
+    background: rgba(255, 255, 255, 0.94) !important;
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
     border-bottom: 1px solid rgba(15, 23, 42, 0.07) !important;
     box-shadow: 0 4px 20px rgba(15, 23, 42, 0.04) !important;
 }
@@ -5190,9 +5190,9 @@ body.parent-mode-active .main-header-container {
     position: sticky;
     top: 10px;
     z-index: 40;
-    background: rgba(255, 255, 255, 0.88) !important;
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
+    background: rgba(255, 255, 255, 0.94) !important;
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
     padding: 8px !important;
     border-radius: 20px !important;
     border: 1px solid rgba(15, 23, 42, 0.08) !important;
@@ -6182,6 +6182,22 @@ body.parent-mode-active #parentFloatingMessengerBtn:hover {
         transition-duration: 0.01ms !important;
     }
 }
+
+/* ==========================================================================
+   OPTIMISATIONS PERFORMANCE RENDU & FAIBLE CONSOMMATION CPU/GPU
+   (Conserve 100% de l'apparence visuelle tout en accélérant le scroll et le rendu)
+   ========================================================================== */
+#planTable tbody tr {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 48px;
+}
+
+.student-card-item,
+.teacher-contact-card,
+.parent-homework-card {
+    contain: layout style;
+}
+
 
 
 
