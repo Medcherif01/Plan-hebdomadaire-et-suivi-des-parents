@@ -231,6 +231,18 @@ function extractTopLevelChildren(xmlStr, allowedTags) {
   return results;
 }
 
+function stripWordRevisionMarkup(xmlStr) {
+  if (!xmlStr) return '';
+  return xmlStr
+    .replace(/<w:tblGridChange\b[^>]*>[\s\S]*?<\/w:tblGridChange>/g, '')
+    .replace(/<w:del\b[^>]*>[\s\S]*?<\/w:del>/g, '')
+    .replace(/<w:rPrChange\b[^>]*>[\s\S]*?<\/w:rPrChange>/g, '')
+    .replace(/<w:pPrChange\b[^>]*>[\s\S]*?<\/w:pPrChange>/g, '')
+    .replace(/<w:tcPrChange\b[^>]*>[\s\S]*?<\/w:tcPrChange>/g, '')
+    .replace(/<w:tblPrChange\b[^>]*>[\s\S]*?<\/w:tblPrChange>/g, '')
+    .replace(/<w:sectPrChange\b[^>]*>[\s\S]*?<\/w:sectPrChange>/g, '');
+}
+
 function renderOoxmlRun(runInner) {
   let styleParts = [];
   const rPrMatch = runInner.match(/<w:rPr\b[^>]*>([\s\S]*?)<\/w:rPr>/);
@@ -247,7 +259,7 @@ function renderOoxmlRun(runInner) {
     }
     const szMatch = rPr.match(/<w:sz\b[^>]*w:val="(\d+)"/);
     if (szMatch) {
-      const pt = Math.max(7.5, Math.min(24, Number(szMatch[1]) / 2));
+      const pt = Math.max(7.5, Math.min(20, Number(szMatch[1]) / 2));
       styleParts.push(`font-size:${pt}pt`);
     }
     if (/<w:rtl\b(?![^>]*w:val="0"|[^>]*w:val="false")/.test(rPr)) {
@@ -304,19 +316,19 @@ function renderOoxmlParagraph(pInner) {
     }
   }
 
-  const runs = extractTopLevelChildren(pInner, ['w:r', 'w:hyperlink']);
+  const runs = extractTopLevelChildren(pInner, ['w:r', 'w:hyperlink', 'w:ins']);
   let content = '';
   for (const node of runs) {
     if (node.tag === 'w:r') {
       content += renderOoxmlRun(node.inner);
-    } else if (node.tag === 'w:hyperlink') {
+    } else if (node.tag === 'w:hyperlink' || node.tag === 'w:ins') {
       const innerRuns = extractTopLevelChildren(node.inner, ['w:r']);
       content += innerRuns.map(r => renderOoxmlRun(r.inner)).join('');
     }
   }
 
   if (!content.trim()) {
-    return '<p class="word-p word-p-empty">&nbsp;</p>';
+    return '<p class="word-p word-p-empty"></p>';
   }
   if (!isRtl && containsArabic(content.replace(/<[^>]+>/g, ''))) {
     isRtl = true;
@@ -327,28 +339,45 @@ function renderOoxmlParagraph(pInner) {
 }
 
 function renderOoxmlTable(tblInner) {
-  // Largeurs de colonnes depuis w:tblGrid
-  const gridCols = [];
-  const gridMatch = tblInner.match(/<w:tblGrid\b[^>]*>([\s\S]*?)<\/w:tblGrid>/);
-  if (gridMatch) {
-    const colRe = /<w:gridCol\b[^>]*w:w="(\d+)"/g;
-    let cm;
-    while ((cm = colRe.exec(gridMatch[1])) !== null) {
-      gridCols.push(Number(cm[1]));
+  // Extraire uniquement le w:tblGrid direct (sans jamais absorber w:tblGridChange ni les sous-tableaux)
+  const rawGridCols = [];
+  const directGrids = extractTopLevelChildren(tblInner, ['w:tblGrid']);
+  if (directGrids.length > 0) {
+    const cleanGridInner = directGrids[0].inner.replace(/<w:tblGridChange\b[^>]*>[\s\S]*?<\/w:tblGridChange>/g, '');
+    const directCols = extractTopLevelChildren(cleanGridInner, ['w:gridCol']);
+    for (const colNode of directCols) {
+      const wVal = Number(getAttr(colNode.xml, 'w:w'));
+      if (Number.isFinite(wVal) && wVal > 0) {
+        rawGridCols.push(wVal);
+      }
     }
   }
-  const totalGridW = gridCols.reduce((a, b) => a + b, 0);
 
-  const tblPrMatch = tblInner.match(/<w:tblPr\b[^>]*>([\s\S]*?)<\/w:tblPr>/);
-  const isTblRtl = tblPrMatch ? /<w:bidiVisual\b(?![^>]*w:val="0")/.test(tblPrMatch[1]) : false;
+  const directTblPrs = extractTopLevelChildren(tblInner, ['w:tblPr']);
+  const tblPrXml = directTblPrs.length > 0 ? directTblPrs[0].inner : '';
+  const isTblRtl = tblPrXml ? /<w:bidiVisual\b(?![^>]*w:val="0")/.test(tblPrXml) : false;
+
+  // Vérifier si le tableau Word est explicitement sans bordures
+  let isBorderless = false;
+  const tblBordersMatch = tblPrXml.match(/<w:tblBorders\b[^>]*>([\s\S]*?)<\/w:tblBorders>/);
+  if (tblBordersMatch) {
+    const bXml = tblBordersMatch[1];
+    const borderVals = [];
+    const bRe = /<w:(?:top|bottom|left|right|insideH|insideV)\b[^>]*w:val="([^"]+)"/g;
+    let bm;
+    while ((bm = bRe.exec(bXml)) !== null) borderVals.push(bm[1].toLowerCase());
+    if (borderVals.length >= 4 && borderVals.every(v => v === 'none' || v === 'nil')) {
+      isBorderless = true;
+    }
+  }
 
   const rowNodes = extractTopLevelChildren(tblInner, ['w:tr']);
-  // Pré-analyser vMerge pour calculer les rowspan correctement
+  // Pré-analyser vMerge et gridSpan pour calculer rowspan et le nombre exact de colonnes réelles
   const gridRows = rowNodes.map(rNode => {
     const cellNodes = extractTopLevelChildren(rNode.inner, ['w:tc']);
     return cellNodes.map(cNode => {
-      const tcPrMatch = cNode.inner.match(/<w:tcPr\b[^>]*>([\s\S]*?)<\/w:tcPr>/);
-      const tcPr = tcPrMatch ? tcPrMatch[1] : '';
+      const directTcPrs = extractTopLevelChildren(cNode.inner, ['w:tcPr']);
+      const tcPr = directTcPrs.length > 0 ? directTcPrs[0].inner : '';
       const spanMatch = tcPr.match(/<w:gridSpan\b[^>]*w:val="(\d+)"/);
       const colspan = spanMatch ? Math.max(1, Number(spanMatch[1])) : 1;
       const vMergeMatch = tcPr.match(/<w:vMerge\b([^>]*)\/?>/);
@@ -359,13 +388,22 @@ function renderOoxmlTable(tblInner) {
       }
       const shdMatch = tcPr.match(/<w:shd\b[^>]*w:fill="([^"]+)"/);
       const bgColor = shdMatch ? sanitizeHexColor(shdMatch[1]) : '';
-      const tcWMatch = tcPr.match(/<w:tcW\b[^>]*w:w="(\d+)"/);
-      const widthTwips = tcWMatch ? Number(tcWMatch[1]) : 0;
+      const tcWTag = tcPr.match(/<w:tcW\b[^>]*>/);
+      let widthVal = 0;
+      if (tcWTag) {
+        const wNum = Number(getAttr(tcWTag[0], 'w:w'));
+        if (Number.isFinite(wNum) && wNum > 0) widthVal = wNum;
+      }
       const vAlignMatch = tcPr.match(/<w:vAlign\b[^>]*w:val="([^"]+)"/);
       const vAlign = vAlignMatch ? vAlignMatch[1] : '';
 
       const children = extractTopLevelChildren(cNode.inner, ['w:p', 'w:tbl']);
-      const innerHtml = children.map(ch => (ch.tag === 'w:tbl' ? renderOoxmlTable(ch.inner) : renderOoxmlParagraph(ch.inner))).join('');
+      // Nettoyer les paragraphes vides en trop en fin de cellule
+      const renderedChildren = children.map(ch => (ch.tag === 'w:tbl' ? renderOoxmlTable(ch.inner) : renderOoxmlParagraph(ch.inner)));
+      while (renderedChildren.length > 1 && renderedChildren[renderedChildren.length - 1] === '<p class="word-p word-p-empty"></p>') {
+        renderedChildren.pop();
+      }
+      const innerHtml = renderedChildren.join('');
 
       return {
         colspan,
@@ -373,7 +411,7 @@ function renderOoxmlTable(tblInner) {
         vMerge,
         skip: false,
         bgColor,
-        widthTwips,
+        widthVal,
         vAlign,
         innerHtml
       };
@@ -397,9 +435,45 @@ function renderOoxmlTable(tblInner) {
     }
   }
 
+  // Nombre exact de colonnes utilisées par les lignes du tableau
+  let maxRowCols = 0;
+  for (const row of gridRows) {
+    const spanSum = row.reduce((acc, c) => acc + c.colspan, 0);
+    if (spanSum > maxRowCols) maxRowCols = spanSum;
+  }
+
+  // Normaliser strictement les largeurs de colonnes à 100.00% de la largeur imprimable A4
+  let effectiveCols = [];
+  if (maxRowCols > 0) {
+    if (rawGridCols.length >= maxRowCols) {
+      effectiveCols = rawGridCols.slice(0, maxRowCols);
+    } else if (rawGridCols.length > 0) {
+      const avgW = rawGridCols.reduce((a, b) => a + b, 0) / rawGridCols.length;
+      effectiveCols = [...rawGridCols];
+      while (effectiveCols.length < maxRowCols) effectiveCols.push(avgW);
+    } else {
+      // Secours : déduire les proportions depuis une ligne complète sans colspan
+      const fullRow = gridRows.find(r => r.length === maxRowCols && r.every(c => c.colspan === 1 && c.widthVal > 0));
+      if (fullRow) {
+        effectiveCols = fullRow.map(c => c.widthVal);
+      }
+    }
+  }
+
   let colgroupHtml = '';
-  if (totalGridW > 0 && gridCols.length > 0) {
-    colgroupHtml = `<colgroup>${gridCols.map(w => `<col style="width:${((w / totalGridW) * 100).toFixed(2)}%">`).join('')}</colgroup>`;
+  if (effectiveCols.length > 0) {
+    const totalW = effectiveCols.reduce((a, b) => a + b, 0);
+    if (totalW > 0) {
+      // Convertir en pourcentages et éviter les colonnes trop étroites qui cassent les mots courts
+      let pcts = effectiveCols.map(w => (w / totalW) * 100);
+      const minPct = effectiveCols.length <= 6 ? 8 : 5;
+      if (effectiveCols.length * minPct < 100) {
+        pcts = pcts.map(p => Math.max(minPct, p));
+        const pctSum = pcts.reduce((a, b) => a + b, 0);
+        pcts = pcts.map(p => (p / pctSum) * 100);
+      }
+      colgroupHtml = `<colgroup>${pcts.map(p => `<col style="width:${p.toFixed(2)}%">`).join('')}</colgroup>`;
+    }
   }
 
   const rowsHtml = gridRows.map(row => {
@@ -415,18 +489,16 @@ function renderOoxmlTable(tblInner) {
         }
         if (c.vAlign === 'center') styles.push('vertical-align:middle');
         else if (c.vAlign === 'bottom') styles.push('vertical-align:bottom');
-        if (!totalGridW && c.widthTwips > 0) {
-          const pct = Math.min(100, Math.round((c.widthTwips / 10000) * 100));
-          if (pct > 3) styles.push(`width:${pct}%`);
-        }
         if (styles.length > 0) attrs.push(`style="${styles.join(';')}"`);
-        return `<td ${attrs.join(' ')}>${c.innerHtml || '&nbsp;'}</td>`;
+        const attrStr = attrs.length > 0 ? ' ' + attrs.join(' ') : '';
+        return `<td${attrStr}>${c.innerHtml || '&nbsp;'}</td>`;
       })
       .join('');
     return `<tr>${cellsHtml}</tr>`;
   }).join('');
 
-  return `<table class="word-native-table"${isTblRtl ? ' dir="rtl"' : ''}>${colgroupHtml}<tbody>${rowsHtml}</tbody></table>`;
+  const tblClasses = isBorderless ? 'word-native-table word-native-table-borderless' : 'word-native-table';
+  return `<table class="${tblClasses}"${isTblRtl ? ' dir="rtl"' : ''}>${colgroupHtml}<tbody>${rowsHtml}</tbody></table>`;
 }
 
 /**
@@ -440,12 +512,13 @@ function tryConvertCustomDocxBufferToHtml(docxBuffer) {
     const zip = new PizZip(docxBuffer);
     const docXmlFile = zip.file('word/document.xml');
     if (!docXmlFile) return null;
-    const docXml = docXmlFile.asText();
-    if (!docXml || !docXml.includes('<w:tbl')) {
+    const rawDocXml = docXmlFile.asText();
+    if (!rawDocXml || !rawDocXml.includes('<w:tbl')) {
       // Le modèle intégré basique de secours ne contient pas de tableaux Word :
       // on utilise alors notre mise en page Word structurée officielle haute fidélité.
       return null;
     }
+    const docXml = stripWordRevisionMarkup(rawDocXml);
     const bodyMatch = docXml.match(/<w:body\b[^>]*>([\s\S]*?)<\/w:body>/);
     if (!bodyMatch) return null;
 
@@ -458,10 +531,17 @@ function tryConvertCustomDocxBufferToHtml(docxBuffer) {
         parts.push(renderOoxmlTable(blk.inner));
       } else if (blk.tag === 'w:p') {
         const pHtml = renderOoxmlParagraph(blk.inner);
-        // Ignorer les paragraphes vides tout en haut (souvent ancre de l'image d'en-tête Word)
-        if (parts.length === 0 && pHtml.includes('word-p-empty')) continue;
+        const isEmptyP = pHtml === '<p class="word-p word-p-empty"></p>';
+        // Ignorer les paragraphes vides tout en haut ou consécutifs (ancre d'image / sauts inutiles)
+        if (isEmptyP && (parts.length === 0 || parts[parts.length - 1] === '<p class="word-p word-p-empty"></p>')) {
+          continue;
+        }
         parts.push(pHtml);
       }
+    }
+    // Retirer les paragraphes vides en fin de document pour ne pas gaspiller de hauteur A4
+    while (parts.length > 0 && parts[parts.length - 1] === '<p class="word-p word-p-empty"></p>') {
+      parts.pop();
     }
     const joined = parts.join('\n').trim();
     return joined.length > 50 ? joined : null;
@@ -736,19 +816,23 @@ function buildTeacherWeeklyLessonPlansHtml({
 
       return `
       <section id="lesson-page-${pageNum}" class="a4-sheet${isLast ? ' is-last-page' : ''}">
-        <header class="a4-header-banner">
-          <img src="${escapeHtml(headerImageUri)}" alt="Les Écoles Internationales Al Kawthar" class="a4-header-img" />
-          <div class="a4-header-rule"></div>
-        </header>
+        <div class="a4-page-frame">
+          <header class="a4-header-banner">
+            <img src="${escapeHtml(headerImageUri)}" alt="Les Écoles Internationales Al Kawthar" class="a4-header-img" />
+            <div class="a4-header-rule"></div>
+          </header>
 
-        <main class="a4-sheet-content">
-          ${bodyHtml}
-        </main>
+          <main class="a4-body-viewport">
+            <div class="a4-body-scaler">
+              ${bodyHtml}
+            </div>
+          </main>
 
-        <footer class="a4-sheet-footer">
-          <span>${escapeHtml(footerMeta)}</span>
-          <span>Fiche ${pageNum} / ${totalCount}</span>
-        </footer>
+          <footer class="a4-sheet-footer">
+            <span>${escapeHtml(footerMeta)}</span>
+            <span>Fiche ${pageNum} / ${totalCount}</span>
+          </footer>
+        </div>
       </section>`;
     })
     .join('\n');
@@ -760,9 +844,10 @@ function buildTeacherWeeklyLessonPlansHtml({
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Plans de Leçon — ${safeTeacher} — Semaine ${safeWeek}</title>
   <style>
+    /* Marges normales A4 Portrait (Word standard : 2,5 cm de chaque côté) */
     @page {
       size: A4 portrait;
-      margin: 10mm 12mm 10mm 12mm;
+      margin: 25mm;
     }
 
     * {
@@ -777,8 +862,8 @@ function buildTeacherWeeklyLessonPlansHtml({
       background: #E2E8F0;
       color: #0F172A;
       font-family: 'Calibri', 'Segoe UI', 'Tahoma', 'Arial', sans-serif;
-      font-size: 10pt;
-      line-height: 1.38;
+      font-size: 9.5pt;
+      line-height: 1.32;
     }
 
     /* Barre d'impression écran uniquement (masquée automatiquement à l'impression) */
@@ -800,18 +885,18 @@ function buildTeacherWeeklyLessonPlansHtml({
     .print-toolbar-info {
       display: flex;
       align-items: center;
-      gap: 10px;
+      gap: 8px;
       flex-wrap: wrap;
-      font-size: 0.92rem;
+      font-size: 0.9rem;
     }
 
     .print-toolbar-badge {
       background: #1D6495;
       color: #FFFFFF;
       padding: 3px 10px;
-      border-radius: 999px;
+      border-radius: 6px;
       font-weight: 700;
-      font-size: 0.8rem;
+      font-size: 0.78rem;
     }
 
     .print-toolbar-actions {
@@ -847,26 +932,27 @@ function buildTeacherWeeklyLessonPlansHtml({
     }
 
     .sheets-container {
-      padding: 18px 0 36px 0;
+      padding: 20px 0 36px 0;
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 20px;
+      gap: 22px;
     }
 
-    /* Feuille A4 exacte à l'écran */
+    /* Feuille A4 Portrait exacte à l'écran avec marges normales 25mm (2,5 cm) */
     .a4-sheet {
+      display: block;
       width: 210mm;
-      min-height: 297mm;
-      padding: 10mm 12mm 10mm 12mm;
+      height: 297mm;
+      padding: 25mm;
       background: #FFFFFF;
       box-shadow: 0 6px 24px rgba(15, 23, 42, 0.14);
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
       position: relative;
+      overflow: hidden;
       page-break-after: always;
       break-after: page;
+      page-break-inside: avoid;
+      break-inside: avoid;
     }
 
     .a4-sheet.is-last-page {
@@ -874,15 +960,23 @@ function buildTeacherWeeklyLessonPlansHtml({
       break-after: auto;
     }
 
+    /* Zone imprimable exacte : 160mm × 247mm (210-50 × 297-50) */
+    .a4-page-frame {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+
     .a4-header-banner {
       width: 100%;
-      margin-bottom: 6px;
+      margin-bottom: 5px;
       text-align: center;
     }
 
     .a4-header-img {
       width: 100%;
-      max-height: 24mm;
+      max-height: 20mm;
       height: auto;
       object-fit: contain;
       display: block;
@@ -892,46 +986,65 @@ function buildTeacherWeeklyLessonPlansHtml({
     .a4-header-rule {
       height: 2px;
       background: #1D6495;
-      margin-top: 4px;
+      margin-top: 3px;
       border-radius: 1px;
     }
 
-    .a4-sheet-content {
-      flex: 1 1 auto;
+    .a4-body-viewport {
+      position: relative;
+      width: 100%;
+      direction: ltr;
+      overflow: hidden;
+    }
+
+    .a4-body-scaler {
+      width: 100%;
+      transform-origin: top left;
     }
 
     .a4-sheet-footer {
-      margin-top: 8px;
-      padding-top: 4px;
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 6.5mm;
+      padding-top: 3px;
       border-top: 1px solid #CBD5E1;
       display: flex;
       justify-content: space-between;
       align-items: center;
-      font-size: 8pt;
+      font-size: 7.8pt;
       color: #475569;
+      background: #FFFFFF;
+    }
+
+    .word-native-wrapper,
+    .lp-structured-body {
+      width: 100%;
     }
 
     /* Titre principal style Word */
     .lp-title-bar {
       text-align: center;
-      font-size: 13pt;
+      font-size: 12pt;
       font-weight: 700;
       letter-spacing: 0.4px;
       color: #FFFFFF;
       background: #1D6495;
-      padding: 5px 10px;
-      margin: 4px 0 8px 0;
+      padding: 4px 10px;
+      margin: 2px 0 6px 0;
       border: 1px solid #164E75;
     }
 
-    /* Tableaux style Microsoft Word */
+    /* Tableaux style Microsoft Word — 100% largeur utile A4 */
     .lp-word-table,
     .word-native-table {
-      width: 100%;
+      width: 100% !important;
+      max-width: 100% !important;
       border-collapse: collapse;
       table-layout: fixed;
-      margin-bottom: 7px;
-      font-size: 9.5pt;
+      margin: 0 0 6px 0;
+      font-size: 9pt;
     }
 
     .lp-word-table th,
@@ -939,19 +1052,46 @@ function buildTeacherWeeklyLessonPlansHtml({
     .word-native-table th,
     .word-native-table td {
       border: 1px solid #475569;
-      padding: 4.5px 7px;
+      padding: 3.5px 6px;
       vertical-align: top;
-      word-wrap: break-word;
+      word-break: normal;
       overflow-wrap: break-word;
+      hyphens: none;
+      line-height: 1.3;
+    }
+
+    .word-native-table-borderless th,
+    .word-native-table-borderless td {
+      border: none !important;
+    }
+
+    /* Mode compact automatique si le contenu dépasse légèrement 1 page A4 */
+    .a4-body-scaler.is-compact .lp-word-table,
+    .a4-body-scaler.is-compact .word-native-table {
+      margin-bottom: 4px;
+      font-size: 8.6pt;
+    }
+
+    .a4-body-scaler.is-compact .lp-word-table th,
+    .a4-body-scaler.is-compact .lp-word-table td,
+    .a4-body-scaler.is-compact .word-native-table th,
+    .a4-body-scaler.is-compact .word-native-table td {
+      padding: 2.5px 5px;
+      line-height: 1.24;
+    }
+
+    .a4-body-scaler.is-compact .word-native-wrapper .word-p {
+      margin: 1px 0;
+      line-height: 1.24;
     }
 
     .lp-word-table thead th {
       background: #1D6495;
       color: #FFFFFF;
       font-weight: 700;
-      font-size: 9.5pt;
+      font-size: 9pt;
       text-align: left;
-      padding: 4px 8px;
+      padding: 3.5px 7px;
     }
 
     [dir="rtl"] .lp-word-table thead th,
@@ -964,7 +1104,7 @@ function buildTeacherWeeklyLessonPlansHtml({
       background: #E8F1F8;
       color: #0F3B5C;
       font-weight: 700;
-      font-size: 9pt;
+      font-size: 8.8pt;
       white-space: nowrap;
     }
 
@@ -976,34 +1116,34 @@ function buildTeacherWeeklyLessonPlansHtml({
     .lp-lesson-topic {
       background: #F8FAFC !important;
       color: #0F3B5C !important;
-      font-size: 10pt;
+      font-size: 9.5pt;
     }
 
     .lp-subhead-row td {
       background: #E8F1F8;
       color: #0F3B5C;
       font-weight: 700;
-      font-size: 9pt;
-      padding: 3.5px 7px;
+      font-size: 8.6pt;
+      padding: 3px 6px;
     }
 
     .lp-content-cell {
-      line-height: 1.4;
-      min-height: 18px;
+      line-height: 1.32;
+      min-height: 16px;
     }
 
     .lp-obj-list {
       margin: 0;
-      padding-left: 16px;
+      padding-left: 15px;
     }
 
     [dir="rtl"] .lp-obj-list {
       padding-left: 0;
-      padding-right: 16px;
+      padding-right: 15px;
     }
 
     .lp-obj-list li {
-      margin-bottom: 2px;
+      margin-bottom: 1.5px;
     }
 
     .lp-stage-time {
@@ -1018,13 +1158,13 @@ function buildTeacherWeeklyLessonPlansHtml({
     }
 
     .lp-stage-dur {
-      font-size: 8.5pt;
+      font-size: 8.2pt;
       color: #475569;
-      margin-top: 2px;
+      margin-top: 1px;
     }
 
     .lp-stage-act {
-      line-height: 1.38;
+      line-height: 1.3;
     }
 
     .empty-val {
@@ -1032,25 +1172,24 @@ function buildTeacherWeeklyLessonPlansHtml({
     }
 
     .word-native-wrapper .word-p {
-      margin: 2px 0;
-      line-height: 1.35;
+      margin: 1.5px 0;
+      line-height: 1.3;
     }
 
     .word-native-wrapper .word-p-empty {
       margin: 0;
-      line-height: 0.6;
+      height: 4px;
+      line-height: 4px;
+      font-size: 2px;
     }
 
-    .lp-word-table tr,
-    .word-native-table tr {
-      break-inside: avoid;
-      page-break-inside: avoid;
-    }
-
-    /* Règles strictes d'impression A4 (zéro bordure écran, marges exactes @page) */
+    /* Règles strictes d'impression A4 Portrait — Marges normales 25mm — 1 plan par page */
     @media print {
       html, body {
         background: #FFFFFF !important;
+        width: 100% !important;
+        margin: 0 !important;
+        padding: 0 !important;
       }
 
       .print-toolbar {
@@ -1059,17 +1198,31 @@ function buildTeacherWeeklyLessonPlansHtml({
 
       .sheets-container {
         padding: 0 !important;
+        margin: 0 !important;
         gap: 0 !important;
         display: block !important;
+        width: 100% !important;
       }
 
       .a4-sheet {
+        display: block !important;
         width: 100% !important;
-        min-height: 277mm !important; /* 297mm - 20mm marges @page */
+        height: 246mm !important; /* 297mm - 50mm (marges normales 25mm haut+bas) - 1mm sécurité */
+        max-height: 246mm !important;
         padding: 0 !important;
         margin: 0 !important;
         box-shadow: none !important;
         border: none !important;
+        overflow: hidden !important;
+        page-break-after: always !important;
+        break-after: page !important;
+        page-break-inside: avoid !important;
+        break-inside: avoid !important;
+      }
+
+      .a4-sheet.is-last-page {
+        page-break-after: auto !important;
+        break-after: auto !important;
       }
     }
   </style>
@@ -1077,23 +1230,107 @@ function buildTeacherWeeklyLessonPlansHtml({
 <body>
   <div class="print-toolbar">
     <div class="print-toolbar-info">
-      <strong>Plans de Leçon (A4) : ${safeTeacher}</strong>
+      <strong>Plans de Leçon : ${safeTeacher}</strong>
       <span class="print-toolbar-badge">Semaine ${safeWeek}</span>
       ${safeSection ? `<span class="print-toolbar-badge" style="background:#0D9488;">${safeSection}</span>` : ''}
-      <span class="print-toolbar-badge" style="background:#475569;">${totalCount} fiche(s)</span>
+      <span class="print-toolbar-badge" style="background:#475569;">${totalCount} fiche(s) • 1 fiche / page</span>
+      <span class="print-toolbar-badge" style="background:#334155;">A4 Portrait • Marges normales (2,5 cm)</span>
     </div>
     <div class="print-toolbar-actions">
       <select onchange="if(this.value){var el=document.getElementById(this.value);if(el)el.scrollIntoView({behavior:'smooth'});}">
         <option value="">Aller à une fiche...</option>
         ${navOptionsHtml}
       </select>
-      <button type="button" class="print-btn" onclick="window.print()">Imprimer / Enregistrer en PDF (A4)</button>
+      <button type="button" class="print-btn" onclick="fitAllLessonSheetsToOnePage(); window.print();">Imprimer / Enregistrer en PDF (A4)</button>
     </div>
   </div>
 
   <div class="sheets-container">
     ${pagesHtml}
   </div>
+
+  <script>
+    function fitSingleLessonSheet(sheet) {
+      var frame = sheet.querySelector('.a4-page-frame');
+      var header = sheet.querySelector('.a4-header-banner');
+      var viewport = sheet.querySelector('.a4-body-viewport');
+      var scaler = sheet.querySelector('.a4-body-scaler');
+      var footer = sheet.querySelector('.a4-sheet-footer');
+      if (!frame || !viewport || !scaler) return;
+
+      // Réinitialiser avant mesure
+      scaler.classList.remove('is-compact');
+      scaler.style.width = '100%';
+      scaler.style.transform = '';
+      viewport.style.height = 'auto';
+
+      var frameH = frame.clientHeight || 930;
+      var headerH = header ? header.getBoundingClientRect().height + 6 : 0;
+      var footerH = footer ? footer.getBoundingClientRect().height + 6 : 0;
+      // Garder 8px de marge de sécurité pour absorber les arrondis d'impression (247mm vs 246mm)
+      var availableH = Math.max(220, Math.floor(frameH - headerH - footerH - 8));
+      viewport.style.height = availableH + 'px';
+
+      // Étape 1 : le contenu tient naturellement sur 1 page A4
+      if (scaler.scrollHeight <= availableH) {
+        return;
+      }
+
+      // Étape 2 : mode compact (espacements légèrement réduits sans réduire la largeur ni l'échelle)
+      scaler.classList.add('is-compact');
+      if (scaler.scrollHeight <= availableH) {
+        return;
+      }
+
+      // Étape 3 : recherche dichotomique de la plus grande échelle s qui tient sur 1 seule page
+      // en conservant 100% de la largeur utile des marges normales A4 (width = 100/s %)
+      var lo = 0.42;
+      var hi = 1.0;
+      var best = lo;
+      for (var i = 0; i < 8; i++) {
+        var mid = (lo + hi) / 2;
+        scaler.style.width = (100 / mid).toFixed(4) + '%';
+        var scaledH = scaler.scrollHeight * mid;
+        if (scaledH <= availableH) {
+          best = mid;
+          lo = mid;
+        } else {
+          hi = mid;
+        }
+      }
+      scaler.style.width = (100 / best).toFixed(4) + '%';
+      if (scaler.scrollHeight * best > availableH) {
+        best = Math.max(0.28, availableH / Math.max(1, scaler.scrollHeight));
+        scaler.style.width = (100 / best).toFixed(4) + '%';
+      }
+      scaler.style.transform = 'scale(' + best.toFixed(4) + ')';
+    }
+
+    function fitAllLessonSheetsToOnePage() {
+      var sheets = document.querySelectorAll('.a4-sheet');
+      for (var i = 0; i < sheets.length; i++) {
+        fitSingleLessonSheet(sheets[i]);
+      }
+    }
+
+    document.addEventListener('DOMContentLoaded', fitAllLessonSheetsToOnePage);
+    window.addEventListener('load', fitAllLessonSheetsToOnePage);
+    window.addEventListener('beforeprint', fitAllLessonSheetsToOnePage);
+    if (window.matchMedia) {
+      var mql = window.matchMedia('print');
+      if (mql && mql.addEventListener) {
+        mql.addEventListener('change', function(e) {
+          if (e.matches) fitAllLessonSheetsToOnePage();
+        });
+      }
+    }
+    var headerImgs = document.querySelectorAll('.a4-header-img');
+    for (var j = 0; j < headerImgs.length; j++) {
+      if (!headerImgs[j].complete) {
+        headerImgs[j].addEventListener('load', fitAllLessonSheetsToOnePage);
+      }
+    }
+  </script>
 </body>
 </html>`;
 }
