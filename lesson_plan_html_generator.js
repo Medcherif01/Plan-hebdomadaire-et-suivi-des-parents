@@ -442,41 +442,143 @@ function renderOoxmlTable(tblInner) {
     if (spanSum > maxRowCols) maxRowCols = spanSum;
   }
 
-  // Normaliser strictement les largeurs de colonnes à 100.00% de la largeur imprimable A4
-  let effectiveCols = [];
+  // Extraire le texte brut de chaque cellule pour mesurer la densité réelle d'écriture par colonne
+  function extractPlainTextFromHtml(htmlStr) {
+    if (!htmlStr) return '';
+    return String(htmlStr)
+      .replace(/<br\s*\/?>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#039;/gi, "'")
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  // Largeurs de référence depuis le modèle Word (w:tblGrid ou tcW)
+  let baseGridCols = [];
   if (maxRowCols > 0) {
     if (rawGridCols.length >= maxRowCols) {
-      effectiveCols = rawGridCols.slice(0, maxRowCols);
+      baseGridCols = rawGridCols.slice(0, maxRowCols);
     } else if (rawGridCols.length > 0) {
       const avgW = rawGridCols.reduce((a, b) => a + b, 0) / rawGridCols.length;
-      effectiveCols = [...rawGridCols];
-      while (effectiveCols.length < maxRowCols) effectiveCols.push(avgW);
+      baseGridCols = [...rawGridCols];
+      while (baseGridCols.length < maxRowCols) baseGridCols.push(avgW);
     } else {
-      // Secours : déduire les proportions depuis une ligne complète sans colspan
       const fullRow = gridRows.find(r => r.length === maxRowCols && r.every(c => c.colspan === 1 && c.widthVal > 0));
       if (fullRow) {
-        effectiveCols = fullRow.map(c => c.widthVal);
+        baseGridCols = fullRow.map(c => c.widthVal);
+      } else {
+        baseGridCols = new Array(maxRowCols).fill(1);
       }
     }
   }
 
   let colgroupHtml = '';
-  if (effectiveCols.length > 0) {
-    const totalW = effectiveCols.reduce((a, b) => a + b, 0);
-    if (totalW > 0) {
-      // Convertir en pourcentages et éviter les colonnes trop étroites qui cassent les mots courts
-      let pcts = effectiveCols.map(w => (w / totalW) * 100);
-      const minPct = effectiveCols.length <= 6 ? 8 : 5;
-      if (effectiveCols.length * minPct < 100) {
-        pcts = pcts.map(p => Math.max(minPct, p));
-        const pctSum = pcts.reduce((a, b) => a + b, 0);
-        pcts = pcts.map(p => (p / pctSum) * 100);
+  if (maxRowCols > 0) {
+    const baseTotal = baseGridCols.reduce((a, b) => a + b, 0) || maxRowCols;
+    const basePcts = baseGridCols.map(w => (w / baseTotal) * 100);
+
+    if (maxRowCols === 1) {
+      colgroupHtml = '<colgroup><col style="width:100.00%"></colgroup>';
+    } else {
+      // Analyser la quantité réelle de texte dans chaque colonne (en priorisant les cellules colspan=1)
+      const colStats = Array.from({ length: maxRowCols }, () => ({
+        totalChars: 0,
+        maxCellChars: 0,
+        maxWordLen: 4,
+        shadedCount: 0,
+        cellCount: 0,
+        fallbackChars: 0
+      }));
+
+      for (const row of gridRows) {
+        let colIdx = 0;
+        for (const cell of row) {
+          if (!cell.skip) {
+            const plain = extractPlainTextFromHtml(cell.innerHtml);
+            const len = plain.length;
+            const isShaded = Boolean(cell.bgColor && cell.bgColor.toLowerCase() !== '#ffffff');
+            if (cell.colspan === 1 && colIdx < maxRowCols) {
+              const st = colStats[colIdx];
+              st.cellCount += 1;
+              st.totalChars += len;
+              if (len > st.maxCellChars) st.maxCellChars = len;
+              if (isShaded) st.shadedCount += 1;
+              if (plain) {
+                const words = plain.split(/\s+/);
+                for (const w of words) {
+                  const wl = Math.min(16, w.length);
+                  if (wl > st.maxWordLen) st.maxWordLen = wl;
+                }
+              }
+            } else if (cell.colspan > 1) {
+              const share = len / cell.colspan;
+              for (let k = 0; k < cell.colspan && colIdx + k < maxRowCols; k++) {
+                colStats[colIdx + k].fallbackChars += share;
+              }
+            }
+          }
+          colIdx += cell.colspan;
+        }
       }
+
+      // Calculer le poids intelligent de chaque colonne : plus de texte = colonne plus large
+      const rawWeights = colStats.map((st) => {
+        const effTotal = st.cellCount > 0 ? st.totalChars : st.fallbackChars;
+        const effMax = st.cellCount > 0 ? st.maxCellChars : st.fallbackChars;
+        const isShadedLabel = st.cellCount > 0 && st.shadedCount >= Math.ceil(st.cellCount * 0.6) && effMax <= 30;
+        const isTimingOrTiny = effMax <= 20 && effTotal <= 50;
+
+        const charSignal = Math.max(10, effMax * 0.72 + effTotal * 0.28);
+        let weight = Math.pow(charSignal, 0.66);
+        if (isShadedLabel) weight *= 0.72;
+        else if (isTimingOrTiny) weight *= 0.70;
+        return weight;
+      });
+
+      const weightSum = rawWeights.reduce((a, b) => a + b, 0) || maxRowCols;
+      const contentPcts = rawWeights.map(w => (w / weightSum) * 100);
+
+      // Mélanger 78% densité réelle du texte + 22% proportions d'origine du tableau Word
+      let pcts = contentPcts.map((cp, idx) => cp * 0.78 + basePcts[idx] * 0.22);
+
+      // Bornes de lisibilité (aucun mot d'en-tête coupé, tout en maximisant les colonnes riches)
+      const baseMin = maxRowCols === 2 ? 15 : maxRowCols === 3 ? 13 : maxRowCols === 4 ? 9 : 7;
+      const maxCap = maxRowCols === 2 ? 84 : maxRowCols === 3 ? 64 : maxRowCols === 4 ? 54 : 46;
+      let minBounds = colStats.map(st => Math.max(baseMin, Math.min(18, st.maxWordLen * 0.82)));
+      const minSum = minBounds.reduce((a, b) => a + b, 0);
+      if (minSum > 82) {
+        const shrink = 82 / minSum;
+        minBounds = minBounds.map(m => m * shrink);
+      }
+
+      // Normalisation itérative dans [minBounds[i], maxCap] avec somme exacte à 100.00%
+      for (let iter = 0; iter < 5; iter++) {
+        pcts = pcts.map((p, i) => Math.max(minBounds[i], Math.min(maxCap, p)));
+        const sum = pcts.reduce((a, b) => a + b, 0);
+        const diff = 100 - sum;
+        if (Math.abs(diff) < 0.01) break;
+        const adjustable = pcts
+          .map((p, i) => ({ i, room: diff > 0 ? maxCap - p : p - minBounds[i] }))
+          .filter(x => x.room > 0.01);
+        const totalRoom = adjustable.reduce((a, b) => a + b.room, 0);
+        if (totalRoom <= 0.01) break;
+        for (const item of adjustable) {
+          pcts[item.i] += diff * (item.room / totalRoom);
+        }
+      }
+
+      const finalSum = pcts.reduce((a, b) => a + b, 0) || 100;
+      pcts = pcts.map(p => (p / finalSum) * 100);
       colgroupHtml = `<colgroup>${pcts.map(p => `<col style="width:${p.toFixed(2)}%">`).join('')}</colgroup>`;
     }
   }
 
-  const rowsHtml = gridRows.map(row => {
+  const rowsHtml = gridRows.map((row, rowIdx) => {
     const cellsHtml = row
       .filter(c => !c.skip)
       .map(c => {
@@ -484,11 +586,13 @@ function renderOoxmlTable(tblInner) {
         if (c.colspan > 1) attrs.push(`colspan="${c.colspan}"`);
         if (c.rowspan > 1) attrs.push(`rowspan="${c.rowspan}"`);
         const styles = [];
-        if (c.bgColor && c.bgColor.toLowerCase() !== '#ffffff') {
+        const isShaded = Boolean(c.bgColor && c.bgColor.toLowerCase() !== '#ffffff');
+        if (isShaded) {
           styles.push(`background-color:${c.bgColor}`);
         }
         if (c.vAlign === 'center') styles.push('vertical-align:middle');
         else if (c.vAlign === 'bottom') styles.push('vertical-align:bottom');
+        else if (isShaded && rowIdx === 0) styles.push('vertical-align:middle');
         if (styles.length > 0) attrs.push(`style="${styles.join(';')}"`);
         const attrStr = attrs.length > 0 ? ' ' + attrs.join(' ') : '';
         return `<td${attrStr}>${c.innerHtml || '&nbsp;'}</td>`;
@@ -660,19 +764,48 @@ function renderStructuredWordLessonHtml(lesson) {
       </tr>`;
   }
 
+  // Calcul dynamique de largeur selon la densité réelle d'écriture de chaque colonne
+  function computeProportionalSplit(texts, minPct, maxPct) {
+    const weights = texts.map(t => Math.pow(Math.max(18, String(t || '').trim().length), 0.62));
+    const sumW = weights.reduce((a, b) => a + b, 0) || texts.length;
+    let pcts = weights.map(w => Math.max(minPct, Math.min(maxPct, (w / sumW) * 100)));
+    const finalSum = pcts.reduce((a, b) => a + b, 0) || 100;
+    return pcts.map(p => Number(((p / finalSum) * 100).toFixed(1)));
+  }
+
+  const [methodsW, toolsW] = computeProportionalSplit([lesson.Methodes, lesson.Outils], 28, 72);
+  const [resW, hwW] = computeProportionalSplit([lesson.Ressources, lesson.Devoirs], 28, 72);
+  const [diffSlowW, diffHighW, diffAllW] = computeProportionalSplit(
+    [lesson.DiffLents, lesson.DiffTresPerf, lesson.DiffTous],
+    22,
+    52
+  );
+
+  // Colonne Minutage compacte (17%) au profit de Contenu & Activités (83%)
+  const timingColW = 17;
+  const activityColW = 83;
+
   return `
     <div class="lp-structured-body" dir="${dirAttr}">
       <div class="lp-title-bar">${escapeHtml(L.docTitle)}</div>
 
       <table class="lp-word-table lp-meta-table">
+        <colgroup>
+          <col style="width:12%">
+          <col style="width:24%">
+          <col style="width:11%">
+          <col style="width:27%">
+          <col style="width:11%">
+          <col style="width:15%">
+        </colgroup>
         <tbody>
           <tr>
-            <td class="lp-lbl" style="width:16%">${escapeHtml(L.teacher)}</td>
-            <td class="lp-val" style="width:20%"><strong>${escapeHtml(lesson.NomEnseignant || '—')}</strong></td>
-            <td class="lp-lbl" style="width:14%">${escapeHtml(L.subject)}</td>
-            <td class="lp-val" style="width:22%"><strong>${escapeHtml(lesson.Matiere || '—')}</strong></td>
-            <td class="lp-lbl" style="width:12%">${escapeHtml(L.classe)}</td>
-            <td class="lp-val" style="width:16%"><strong>${escapeHtml(lesson.Classe || '—')}</strong></td>
+            <td class="lp-lbl">${escapeHtml(L.teacher)}</td>
+            <td class="lp-val"><strong>${escapeHtml(lesson.NomEnseignant || '—')}</strong></td>
+            <td class="lp-lbl">${escapeHtml(L.subject)}</td>
+            <td class="lp-val"><strong>${escapeHtml(lesson.Matiere || '—')}</strong></td>
+            <td class="lp-lbl">${escapeHtml(L.classe)}</td>
+            <td class="lp-val"><strong>${escapeHtml(lesson.Classe || '—')}</strong></td>
           </tr>
           <tr>
             <td class="lp-lbl">${escapeHtml(L.week)}</td>
@@ -703,10 +836,14 @@ function renderStructuredWordLessonHtml(lesson) {
       </table>
 
       <table class="lp-word-table lp-section-table">
+        <colgroup>
+          <col style="width:${methodsW}%">
+          <col style="width:${toolsW}%">
+        </colgroup>
         <thead>
           <tr>
-            <th style="width:50%">${escapeHtml(L.methods)}</th>
-            <th style="width:50%">${escapeHtml(L.tools)}</th>
+            <th>${escapeHtml(L.methods)}</th>
+            <th>${escapeHtml(L.tools)}</th>
           </tr>
         </thead>
         <tbody>
@@ -718,11 +855,15 @@ function renderStructuredWordLessonHtml(lesson) {
       </table>
 
       <table class="lp-word-table lp-section-table lp-stages-table">
+        <colgroup>
+          <col style="width:${timingColW}%">
+          <col style="width:${activityColW}%">
+        </colgroup>
         <thead>
           <tr><th colspan="2">${escapeHtml(L.progression)}</th></tr>
           <tr class="lp-subhead-row">
-            <td style="width:24%">${escapeHtml(L.timingCol)}</td>
-            <td style="width:76%">${escapeHtml(L.activityCol)}</td>
+            <td>${escapeHtml(L.timingCol)}</td>
+            <td>${escapeHtml(L.activityCol)}</td>
           </tr>
         </thead>
         <tbody>
@@ -731,10 +872,14 @@ function renderStructuredWordLessonHtml(lesson) {
       </table>
 
       <table class="lp-word-table lp-section-table">
+        <colgroup>
+          <col style="width:${resW}%">
+          <col style="width:${hwW}%">
+        </colgroup>
         <thead>
           <tr>
-            <th style="width:50%">${escapeHtml(L.resources)}</th>
-            <th style="width:50%">${escapeHtml(L.homework)}</th>
+            <th>${escapeHtml(L.resources)}</th>
+            <th>${escapeHtml(L.homework)}</th>
           </tr>
         </thead>
         <tbody>
@@ -746,12 +891,17 @@ function renderStructuredWordLessonHtml(lesson) {
       </table>
 
       <table class="lp-word-table lp-section-table lp-diff-table">
+        <colgroup>
+          <col style="width:${diffSlowW}%">
+          <col style="width:${diffHighW}%">
+          <col style="width:${diffAllW}%">
+        </colgroup>
         <thead>
           <tr><th colspan="3">${escapeHtml(L.diffTitle)}</th></tr>
           <tr class="lp-subhead-row">
-            <td style="width:33.33%">${escapeHtml(L.diffSlow)}</td>
-            <td style="width:33.33%">${escapeHtml(L.diffHigh)}</td>
-            <td style="width:33.34%">${escapeHtml(L.diffAll)}</td>
+            <td>${escapeHtml(L.diffSlow)}</td>
+            <td>${escapeHtml(L.diffHigh)}</td>
+            <td>${escapeHtml(L.diffAll)}</td>
           </tr>
         </thead>
         <tbody>
@@ -1045,14 +1195,14 @@ function buildTeacherWeeklyLessonPlansHtml({
       border: 1px solid #164E75;
     }
 
-    /* Tableaux style Microsoft Word — 100% largeur utile A4 (200mm) */
+    /* Tableaux style Microsoft Word — 100% largeur utile A4 (200mm), colonnes pondérées par contenu */
     .lp-word-table,
     .word-native-table {
       width: 100% !important;
       max-width: 100% !important;
       border-collapse: collapse;
       table-layout: fixed;
-      margin: 0 0 6px 0;
+      margin: 0 0 7px 0;
       font-size: 9.2pt;
     }
 
@@ -1060,13 +1210,13 @@ function buildTeacherWeeklyLessonPlansHtml({
     .lp-word-table td,
     .word-native-table th,
     .word-native-table td {
-      border: 1px solid #475569;
-      padding: 4px 6.5px;
+      border: 1px solid #334155;
+      padding: 4.5px 7px;
       vertical-align: top;
       word-break: normal;
       overflow-wrap: break-word;
       hyphens: none;
-      line-height: 1.32;
+      line-height: 1.35;
     }
 
     .word-native-table-borderless th,
@@ -1180,16 +1330,30 @@ function buildTeacherWeeklyLessonPlansHtml({
       color: #94A3B8;
     }
 
+    .word-native-wrapper > .word-p:first-child {
+      margin-top: 0;
+      margin-bottom: 6px;
+    }
+
     .word-native-wrapper .word-p {
       margin: 1.5px 0;
-      line-height: 1.3;
+      line-height: 1.34;
     }
 
     .word-native-wrapper .word-p-empty {
       margin: 0;
-      height: 4px;
-      line-height: 4px;
+      height: 5px;
+      line-height: 5px;
       font-size: 2px;
+    }
+
+    .print-toolbar-hint {
+      width: 100%;
+      font-size: 0.78rem;
+      color: #CBD5E1;
+      border-top: 1px solid #1E293B;
+      padding-top: 5px;
+      margin-top: 2px;
     }
 
     /* Règles strictes d'impression A4 Portrait — Marges 0.5 cm (5mm) — 1 plan par page */
@@ -1250,7 +1414,10 @@ function buildTeacherWeeklyLessonPlansHtml({
         <option value="">Aller à une fiche...</option>
         ${navOptionsHtml}
       </select>
-      <button type="button" class="print-btn" onclick="fitAllLessonSheetsToOnePage(); window.print();">Imprimer / Enregistrer en PDF (A4)</button>
+      <button type="button" class="print-btn" onclick="fitAllLessonSheetsToOnePage(); window.print();">Enregistrer en PDF / Imprimer (A4)</button>
+    </div>
+    <div class="print-toolbar-hint">
+      Export PDF rapide : cliquez sur « Enregistrer en PDF / Imprimer (A4) » → Destination : <strong>Enregistrer au format PDF</strong> • Marges : <strong>Par défaut (0,5 cm)</strong> • <strong>Graphiques d'arrière-plan</strong> activés.
     </div>
   </div>
 
