@@ -20,7 +20,7 @@ self.addEventListener('push', (event) => {
     tag: 'plan-reminder',
     requireInteraction: true,
     data: {
-      url: 'https://plan-hebdomadaire-2026-boys.vercel.app',
+      url: '/',
       playSound: true
     }
   };

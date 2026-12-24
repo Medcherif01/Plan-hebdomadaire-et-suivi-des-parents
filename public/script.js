@@ -115,9 +115,12 @@
                 try {
                     const res = await fetch(forceRefresh ? '/api/teachers-photos?force=true' : '/api/teachers-photos');
                     if (res.ok) {
-                        const data = await res.json();
-                        window.globalTeachersPhotosMap = (data && data.photos) ? data.photos : {};
-                        _teachersPhotosLastFetch = Date.now();
+                        const rawText = await res.text();
+                        if (rawText) {
+                            const data = JSON.parse(rawText);
+                            window.globalTeachersPhotosMap = (data && data.photos) ? data.photos : {};
+                            _teachersPhotosLastFetch = Date.now();
+                        }
                     }
                 } catch (e) {
                     console.warn('Erreur chargement photos enseignants:', e);
@@ -1548,12 +1551,15 @@
           try {
             const res = await fetch(`/api/weeks-config?section=${encodeURIComponent(currentSection || 'garcons')}`);
             if (res.ok) {
-              const data = await res.json();
-              if (data && data.sections) {
-                sectionWeeksConfig = { ...sectionWeeksConfig, ...data.sections };
-              }
-              if (data && data.weeks) {
-                weeksConfig = { ...weeksConfig, ...data.weeks };
+              const rawText = await res.text();
+              if (rawText) {
+                const data = JSON.parse(rawText);
+                if (data && data.sections) {
+                  sectionWeeksConfig = { ...sectionWeeksConfig, ...data.sections };
+                }
+                if (data && data.weeks) {
+                  weeksConfig = { ...weeksConfig, ...data.weeks };
+                }
               }
             }
           } catch (e) {
@@ -7318,7 +7324,21 @@ function displayPlanTable(data) {
                 
                 clearTimeout(timeoutId);
                 
-                const result = await response.json();
+                const rawResponseText = await response.text();
+                let result = null;
+                if (rawResponseText && rawResponseText.trim()) {
+                    try {
+                        result = JSON.parse(rawResponseText);
+                    } catch (parseErr) {
+                        result = null;
+                    }
+                }
+                if (!result) {
+                    if (response.status === 404) {
+                        throw new Error("Serveur API introuvable (404). Vérifiez que le backend Cloudflare Worker (wrangler.jsonc / worker.mjs) est bien déployé.");
+                    }
+                    throw new Error(`Réponse invalide du serveur (HTTP ${response.status}).`);
+                }
                 console.log("Réponse serveur:", response.status, result);
                 
                 if (response.ok && result.success) {
@@ -21539,14 +21559,17 @@ async function syncClassVisibilityFromServer(sec) {
     try {
         const res = await fetch('/api/admin/classes?section=' + encodeURIComponent(targetSection));
         if (res.ok) {
-            const data = await res.json();
-            if (Array.isArray(data.visibleClasses)) {
-                const cleaned = Array.from(new Set(data.visibleClasses.map(c => cleanClassNameClient(c)).filter(Boolean)));
-                window.sectionVisibleClassesMap[targetSection] = cleaned;
-                localStorage.setItem('visibleClasses_' + targetSection, JSON.stringify(cleaned));
+            const rawText = await res.text();
+            if (rawText) {
+                const data = JSON.parse(rawText);
+                if (Array.isArray(data.visibleClasses)) {
+                    const cleaned = Array.from(new Set(data.visibleClasses.map(c => cleanClassNameClient(c)).filter(Boolean)));
+                    window.sectionVisibleClassesMap[targetSection] = cleaned;
+                    localStorage.setItem('visibleClasses_' + targetSection, JSON.stringify(cleaned));
+                }
+                window.sectionHiddenClassesMap[targetSection] = [];
+                localStorage.removeItem('hiddenClasses_' + targetSection);
             }
-            window.sectionHiddenClassesMap[targetSection] = [];
-            localStorage.removeItem('hiddenClasses_' + targetSection);
         }
     } catch (e) {
         console.warn('Note syncClassVisibilityFromServer:', e.message);

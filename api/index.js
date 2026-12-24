@@ -1,14 +1,22 @@
 // api/index.js — v1, sélection dynamique du modèle, sortie JSON via prompt (sans generationConfig)
 
-process.on('uncaughtException', (err) => {
-  console.error('⚠️ [Process Guard] Uncaught Exception:', err && err.stack ? err.stack : err);
-});
+if (typeof process !== 'undefined' && typeof process.on === 'function') {
+  process.on('uncaughtException', (err) => {
+    console.error('⚠️ [Process Guard] Uncaught Exception:', err && err.stack ? err.stack : err);
+  });
 
-process.on('unhandledRejection', (reason) => {
-  console.error('⚠️ [Process Guard] Unhandled Rejection:', reason);
-});
+  process.on('unhandledRejection', (reason) => {
+    console.error('⚠️ [Process Guard] Unhandled Rejection:', reason);
+  });
+}
 
-// Protection contre les chargements multiples du module (Railway/Serverless)
+const IS_CLOUDFLARE_WORKER = Boolean(
+  globalThis.__IS_CLOUDFLARE_WORKER__ ||
+  (typeof process !== 'undefined' && process.env && (process.env.CLOUDFLARE_WORKER || process.env.WORKERS_RUNTIME)) ||
+  typeof globalThis.WebSocketPair !== 'undefined'
+);
+
+// Protection contre les chargements multiples du module (Railway/Serverless/Workers)
 if (global.appInstance) {
   console.log('⚠️ Module api/index.js déjà chargé, réutilisation de l\'instance existante');
   module.exports = global.appInstance;
@@ -21,7 +29,7 @@ const fileUpload = require('express-fileupload');
 const XLSX = require('xlsx');
 const PizZip = require('pizzip');
 const Docxtemplater = require('docxtemplater');
-const fetch = require('node-fetch');
+const fetch = (typeof globalThis.fetch === 'function') ? globalThis.fetch.bind(globalThis) : require('node-fetch');
 const { MongoClient } = require('mongodb');
 const archiver = require('archiver');
 const webpush = require('web-push');
@@ -104,6 +112,9 @@ const STATIC_MIME_MAP = {
 };
 
 app.use((req, res, next) => {
+  // Sur Cloudflare Workers, le CDN Edge sert déjà les fichiers statiques avec Brotli/HTTP3
+  // et compresse automatiquement les réponses API (gain CPU + latence minimale).
+  if (IS_CLOUDFLARE_WORKER) return next();
   const acceptEncoding = String(req.headers['accept-encoding'] || '');
   const supportsBrotli = typeof zlib.brotliCompressSync === 'function' && acceptEncoding.includes('br');
   const supportsGzip = acceptEncoding.includes('gzip');
@@ -203,18 +214,20 @@ app.use(fileUpload());
 // On définit le chemin vers le dossier public (qui est un dossier parent à 'api')
 const publicPath = path.join(__dirname, '..', 'public');
 
-// 1. On dit à Express de rendre accessibles les fichiers statiques (CSS, JS, Images)
-app.use(express.static(publicPath, { maxAge: '1h', etag: true }));
+// 1. Sur Node/Railway/AI Studio, Express sert les fichiers statiques (sur Cloudflare Workers, env.ASSETS s'en charge au Edge)
+if (!IS_CLOUDFLARE_WORKER) {
+  app.use(express.static(publicPath, { maxAge: '1h', etag: true }));
 
-// 2. Route pour la page d'accueil (Health Check de Railway)
-app.get('/', (req, res) => {
-  res.sendFile(path.join(publicPath, 'index.html'));
-});
+  // 2. Route pour la page d'accueil (Health Check de Railway)
+  app.get('/', (req, res) => {
+    res.sendFile(path.join(publicPath, 'index.html'));
+  });
 
-// 3. Route de secours pour le diagnostic (optionnel)
-app.get('/diagnostic', (req, res) => {
-  res.sendFile(path.join(publicPath, 'diagnostic.html'));
-});
+  // 3. Route de secours pour le diagnostic (optionnel)
+  app.get('/diagnostic', (req, res) => {
+    res.sendFile(path.join(publicPath, 'diagnostic.html'));
+  });
+}
 // --------------------------------------
 const MONGO_URL = process.env.MONGO_URL;
 const WORD_TEMPLATE_URL = process.env.WORD_TEMPLATE_URL;
@@ -1441,6 +1454,7 @@ class InMemoryDb {
   }
 
   loadFromDisk() {
+    if (IS_CLOUDFLARE_WORKER) return;
     try {
       if (fs.existsSync(DB_LOCAL_FILE)) {
         const raw = fs.readFileSync(DB_LOCAL_FILE, 'utf8');
@@ -1459,6 +1473,7 @@ class InMemoryDb {
   }
 
   saveToDisk() {
+    if (IS_CLOUDFLARE_WORKER) return;
     if (this._saveTimer) clearTimeout(this._saveTimer);
     this._saveTimer = setTimeout(async () => {
       if (this._isWriting) {
@@ -1728,37 +1743,53 @@ async function connectToDatabase() {
       const db = cachedDb || new InMemoryDb();
       if (!hasCleanedInitialPlans) {
         hasCleanedInitialPlans = true;
-        await clearAllStoredLessonPlans(db);
-        await sanitizeDatabaseClassesAndSections(db);
+        if (!IS_CLOUDFLARE_WORKER) {
+          await clearAllStoredLessonPlans(db);
+          await sanitizeDatabaseClassesAndSections(db);
+        }
       }
       cachedDb = db;
       return cachedDb;
     }
     try {
-      const client = new MongoClient(mongoUrl, {
-        connectTimeoutMS: 5000,
-        serverSelectionTimeoutMS: 5000,
-        maxPoolSize: 20,
-        minPoolSize: 2,
-        maxIdleTimeMS: 60000,
-        compressors: ['zlib']
-      });
+      const mongoOptions = IS_CLOUDFLARE_WORKER
+        ? {
+            connectTimeoutMS: 6000,
+            serverSelectionTimeoutMS: 6000,
+            maxPoolSize: 5,
+            minPoolSize: 0,
+            maxIdleTimeMS: 30000
+          }
+        : {
+            connectTimeoutMS: 5000,
+            serverSelectionTimeoutMS: 5000,
+            maxPoolSize: 20,
+            minPoolSize: 2,
+            maxIdleTimeMS: 60000,
+            compressors: ['zlib']
+          };
+      const client = new MongoClient(mongoUrl, mongoOptions);
       await client.connect();
       const db = client.db();
       ensureDatabaseIndexes(db);
       if (!hasCleanedInitialPlans) {
         hasCleanedInitialPlans = true;
-        await clearAllStoredLessonPlans(db);
-        await sanitizeDatabaseClassesAndSections(db);
+        if (!IS_CLOUDFLARE_WORKER) {
+          await clearAllStoredLessonPlans(db);
+          await sanitizeDatabaseClassesAndSections(db);
+        }
       }
       cachedDb = db;
       return db;
     } catch (err) {
+      console.warn('⚠️ Connexion MongoDB impossible, bascule temporaire mémoire:', err && err.message ? err.message : err);
       const db = cachedDb || new InMemoryDb();
       if (!hasCleanedInitialPlans) {
         hasCleanedInitialPlans = true;
-        await clearAllStoredLessonPlans(db);
-        await sanitizeDatabaseClassesAndSections(db);
+        if (!IS_CLOUDFLARE_WORKER) {
+          await clearAllStoredLessonPlans(db);
+          await sanitizeDatabaseClassesAndSections(db);
+        }
       }
       cachedDb = db;
       return cachedDb;
@@ -14360,7 +14391,7 @@ app.post('/api/test-weekly-reminders', async (req, res) => {
           tag: `plan-reminder-${targetWeek}-${Date.now()}`, // Tag unique pour chaque rappel
           renotify: true, // Force la réaffichage même si tag similaire
           data: {
-            url: 'https://plan-hebdomadaire-2026-boys.vercel.app',
+            url: process.env.APP_URL || 'https://plan-hebdomadaire2026-2027-et-suivi-des-parents.cherifmed2010.workers.dev',
             week: targetWeek,
             teacher: teacher,
             classes: classes,
@@ -14589,7 +14620,7 @@ app.all('/api/check-incomplete-and-notify', async (req, res) => {
           vibrate: [200, 100, 200, 100, 200],
           tag: `plan-reminder-${currentWeek}`,
           data: {
-            url: 'https://plan-hebdomadaire-2026-boys.vercel.app',
+            url: process.env.APP_URL || 'https://plan-hebdomadaire2026-2027-et-suivi-des-parents.cherifmed2010.workers.dev',
             week: currentWeek,
             teacher: teacher,
             classes: classes,
@@ -14675,7 +14706,7 @@ app.post('/api/test-notification', async (req, res) => {
       body: `Bonjour ${username}, ceci est un test de notification push. Si vous voyez ce message, les notifications fonctionnent correctement !`,
       icon: 'https://cdn.glitch.global/1c613b14-019c-488a-a856-d55d64d174d0/al-kawthar-international-schools-jeddah-saudi-arabia-modified.png?v=1739565146299',
       data: {
-        url: 'https://plan-hebdomadaire-2026-boys.vercel.app',
+        url: process.env.APP_URL || 'https://plan-hebdomadaire2026-2027-et-suivi-des-parents.cherifmed2010.workers.dev',
         teacher: username
       }
     };
@@ -14829,7 +14860,7 @@ app.all('/api/send-weekly-reminders', async (req, res) => {
           tag: `plan-reminder-${currentWeek}-${Date.now()}`, // Tag unique pour chaque rappel
           renotify: true, // Force la réaffichage même si tag similaire
           data: {
-            url: 'https://plan-hebdomadaire-2026-boys.vercel.app',
+            url: process.env.APP_URL || 'https://plan-hebdomadaire2026-2027-et-suivi-des-parents.cherifmed2010.workers.dev',
             week: currentWeek,
             teacher: teacher,
             classes: classes,
@@ -14945,7 +14976,7 @@ app.post('/api/notify-incomplete-teachers', async (req, res) => {
           vibrate: [200, 100, 200, 100, 200],
           tag: `plan-alert-${week}-${Date.now()}`,
           data: {
-            url: 'https://plan-hebdomadaire-2026-boys.vercel.app',
+            url: process.env.APP_URL || 'https://plan-hebdomadaire2026-2027-et-suivi-des-parents.cherifmed2010.workers.dev',
             week: week,
             teacher: teacher,
             classes: classes,
@@ -15873,6 +15904,15 @@ app.post('/api/student-grades', async (req, res) => {
   }
 });
 
+// Toujours renvoyer une réponse JSON propre pour toute route /api/* inconnue
+app.use('/api', (req, res) => {
+  return res.status(404).json({
+    success: false,
+    error: 'Route API introuvable',
+    message: `La route API ${req.method} ${req.originalUrl} n'existe pas.`
+  });
+});
+
 // Middleware de gestion d'erreur global et fallback si base de données déconnectée
 app.use((err, req, res, next) => {
   if (err.name === 'MongooseError' || err.name === 'MongoNetworkError' || err.name === 'MongoServerSelectionError' || (err.message && err.message.includes('buffering timed out'))) {
@@ -15892,8 +15932,8 @@ app.use((err, req, res, next) => {
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = '0.0.0.0';
 
-// Ne démarrer le serveur d'écoute HTTP que si on n'est pas sur une fonction Serverless Vercel
-if (!process.env.VERCEL) {
+// Ne démarrer le serveur d'écoute HTTP que si on n'est pas sur Vercel ni Cloudflare Workers (géré par worker.mjs)
+if (!process.env.VERCEL && !IS_CLOUDFLARE_WORKER) {
   const server = app.listen(PORT, HOST, () => {
     console.log(`✅ Server is running and listening on http://${HOST}:${PORT}`);
     console.log(`🚀 Environment: ${process.env.NODE_ENV || 'development'}`);
@@ -15911,6 +15951,6 @@ if (!process.env.VERCEL) {
 // Enregistrer l'instance globale pour éviter les rechargements multiples
 global.appInstance = app;
 
-// Export obligatoire pour Vercel Serverless Functions
+// Export obligatoire pour Vercel Serverless Functions et Cloudflare Workers (worker.mjs)
 module.exports = app;
 

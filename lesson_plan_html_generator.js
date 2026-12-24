@@ -8,7 +8,7 @@
 const fs = require('fs');
 const path = require('path');
 const PizZip = require('pizzip');
-const fetch = require('node-fetch');
+const fetch = (typeof globalThis.fetch === 'function') ? globalThis.fetch.bind(globalThis) : require('node-fetch');
 
 const OFFICIAL_HEADER_DRIVE_URL = 'https://drive.google.com/uc?export=download&id=1nhRiukXpw2MaNekhxPzKLlY0oIppUt_D';
 const LOCAL_HEADER_FALLBACK_PATH = path.join(__dirname, 'public', 'lesson-plan-header.png');
