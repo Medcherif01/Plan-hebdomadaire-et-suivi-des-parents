@@ -29,7 +29,7 @@ const fileUpload = require('express-fileupload');
 const XLSX = require('xlsx');
 const PizZip = require('pizzip');
 const Docxtemplater = require('docxtemplater');
-const fetch = (typeof globalThis.fetch === 'function') ? globalThis.fetch.bind(globalThis) : require('node-fetch');
+const fetch = (typeof globalThis.fetch === 'function') ? globalThis.fetch.bind(globalThis) : null;
 const { MongoClient } = require('mongodb');
 const archiver = require('archiver');
 const webpush = require('web-push');
@@ -44,11 +44,11 @@ try {
 } catch (e) {
   GoogleGenAI = null;
 }
-const { generateDesignPlanHtml } = require(path.join(__dirname, '../design_plan_generator'));
+const { generateDesignPlanHtml } = require('../design_plan_generator');
 const {
   getOfficialLessonHeaderDataUri,
   buildTeacherWeeklyLessonPlansHtml
-} = require(path.join(__dirname, '../lesson_plan_html_generator'));
+} = require('../lesson_plan_html_generator');
 // ========================================================================
 // ====================== AIDES POUR GÉNÉRATION WORD ======================
 // ========================================================================
@@ -212,7 +212,8 @@ app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 app.use(fileUpload());
 // --- CONFIGURATION POUR LE FRONTEND ---
 // On définit le chemin vers le dossier public (qui est un dossier parent à 'api')
-const publicPath = path.join(__dirname, '..', 'public');
+const SAFE_API_DIR = (typeof __dirname === 'string' && __dirname) ? __dirname : '';
+const publicPath = SAFE_API_DIR ? path.join(SAFE_API_DIR, '..', 'public') : '';
 
 // 1. Sur Node/Railway/AI Studio, Express sert les fichiers statiques (sur Cloudflare Workers, env.ASSETS s'en charge au Edge)
 if (!IS_CLOUDFLARE_WORKER) {
@@ -1444,7 +1445,7 @@ class InMemoryCollection {
   }
 }
 
-const DB_LOCAL_FILE = path.join(__dirname, '../data/local_db.json');
+const DB_LOCAL_FILE = SAFE_API_DIR ? path.join(SAFE_API_DIR, '../data/local_db.json') : '';
 
 class InMemoryDb {
   constructor() {
@@ -4766,7 +4767,8 @@ async function harmonizeEvaluationsForSection(db, section = 'garcons') {
   }
 }
 
-// Harmonisation initiale au démarrage du serveur
+// Harmonisation initiale au démarrage du serveur (désactivée au scope global sur Cloudflare Workers)
+if (!IS_CLOUDFLARE_WORKER) {
 setTimeout(async () => {
   try {
     const db = await connectToDatabase();
@@ -4805,6 +4807,7 @@ setTimeout(async () => {
     console.warn('Note harmonisation initiale:', e.message);
   }
 }, 2000);
+}
 
 async function handleGetStudentsList(req, res) {
   try {

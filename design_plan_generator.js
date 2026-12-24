@@ -10,8 +10,8 @@ const path = require('path');
 // Chargement du Logo Al Kawthar officiel (SVG vectoriel parfait)
 let logoAlKawtharUri = '';
 try {
-  const logoSvgPath = path.join(__dirname, 'public/logo-alkawthar.svg');
-  if (fs.existsSync(logoSvgPath)) {
+  const logoSvgPath = (typeof __dirname === 'string' && __dirname) ? path.join(__dirname, 'public/logo-alkawthar.svg') : '';
+  if (logoSvgPath && fs.existsSync(logoSvgPath)) {
     const svgStr = fs.readFileSync(logoSvgPath, 'utf8');
     logoAlKawtharUri = `data:image/svg+xml;base64,${Buffer.from(svgStr).toString('base64')}`;
   }

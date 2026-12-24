@@ -8,10 +8,11 @@
 const fs = require('fs');
 const path = require('path');
 const PizZip = require('pizzip');
-const fetch = (typeof globalThis.fetch === 'function') ? globalThis.fetch.bind(globalThis) : require('node-fetch');
+const fetch = (typeof globalThis.fetch === 'function') ? globalThis.fetch.bind(globalThis) : null;
 
 const OFFICIAL_HEADER_DRIVE_URL = 'https://drive.google.com/uc?export=download&id=1nhRiukXpw2MaNekhxPzKLlY0oIppUt_D';
-const LOCAL_HEADER_FALLBACK_PATH = path.join(__dirname, 'public', 'lesson-plan-header.png');
+const SAFE_GEN_DIR = (typeof __dirname === 'string' && __dirname) ? __dirname : '';
+const LOCAL_HEADER_FALLBACK_PATH = SAFE_GEN_DIR ? path.join(SAFE_GEN_DIR, 'public', 'lesson-plan-header.png') : '';
 
 let cachedHeaderDataUri = null;
 let cachedHeaderExpiresAt = 0;
