@@ -6,6 +6,9 @@
   "compatibility_flags": [
     "nodejs_compat"
   ],
+  "alias": {
+    "iconv-lite": "./cloudflare-shims/iconv-lite.cjs"
+  },
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
