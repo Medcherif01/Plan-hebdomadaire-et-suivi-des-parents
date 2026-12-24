@@ -1,3 +1,7 @@
 node_modules/
 .env
 VOTRE_CLE_API_SECOURS.txt
+
+.wrangler/
+.dev.vars*
+!.dev.vars.example
