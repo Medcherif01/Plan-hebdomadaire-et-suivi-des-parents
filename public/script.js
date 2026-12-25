@@ -13455,8 +13455,9 @@ function contactParentFromEval(studentName, parentPhone, studentClass, subject, 
 // ============================================================================
 
 let _teacherUnreadInFlight = false;
+let _teacherUnreadRetryAt = 0;
 async function checkTeacherUnreadMessagesNotification() {
-    if (_teacherUnreadInFlight) return;
+    if (_teacherUnreadInFlight || window.__scheduleWriteInFlight || Date.now() < _teacherUnreadRetryAt) return;
     try {
         const isConnected = (typeof loggedInUser !== 'undefined' && loggedInUser);
         const headerBtn = document.getElementById('teacherHeaderMsgBtn');
@@ -13478,7 +13479,8 @@ async function checkTeacherUnreadMessagesNotification() {
         
         _teacherUnreadInFlight = true;
         const res = await fetch(`/api/unread-count?teacherName=${encodeURIComponent(teacherName)}&section=${encodeURIComponent(section)}`);
-        if (!res.ok) return;
+        if (!res.ok) { _teacherUnreadRetryAt = Date.now() + 120000; return; }
+        _teacherUnreadRetryAt = 0;
         const data = await res.json();
         const unreadCount = data.count || 0;
 
@@ -13496,6 +13498,7 @@ async function checkTeacherUnreadMessagesNotification() {
             if (teacherViewBadge) teacherViewBadge.style.display = 'none';
         }
     } catch (e) {
+        _teacherUnreadRetryAt = Date.now() + 120000;
         console.warn('checkTeacherUnreadMessagesNotification:', e);
     } finally {
         _teacherUnreadInFlight = false;
@@ -13579,10 +13582,11 @@ document.addEventListener('visibilitychange', () => {
 // NOTIFICATIONS ENSEIGNANTS : RAPPEL D'ÉVALUATION DES DEVOIRS DES ÉLÈVES
 // ============================================================================
 let _teacherPendingEvalInFlight = false;
+let _teacherPendingEvalRetryAt = 0;
 let _lastTeacherPendingEvalData = { pendingCount: 0, items: [], teachersSummary: [] };
 
 async function checkTeacherPendingEvaluationsNotification(showToastOnLogin = false) {
-    if (_teacherPendingEvalInFlight) return;
+    if (_teacherPendingEvalInFlight || window.__scheduleWriteInFlight || Date.now() < _teacherPendingEvalRetryAt) return;
     try {
         const isConnected = (typeof loggedInUser !== 'undefined' && loggedInUser);
         const headerBtn = document.getElementById('teacherHeaderHwNotifBtn');
@@ -13607,7 +13611,8 @@ async function checkTeacherPendingEvaluationsNotification(showToastOnLogin = fal
         _teacherPendingEvalInFlight = true;
         const url = `/api/teacher-pending-evaluations?teacher=${encodeURIComponent(teacherParam)}&tableTeacher=${encodeURIComponent(tableTeacherParam)}&section=${encodeURIComponent(section)}&isAdmin=${isAdmin ? 'true' : 'false'}`;
         const res = await fetch(url, { cache: 'no-store' });
-        if (!res.ok) return;
+        if (!res.ok) { _teacherPendingEvalRetryAt = Date.now() + 120000; return; }
+        _teacherPendingEvalRetryAt = 0;
         const data = await res.json();
         _lastTeacherPendingEvalData = data || { pendingCount: 0, items: [], teachersSummary: [] };
         const pendingCount = Number(_lastTeacherPendingEvalData.pendingCount || 0);
@@ -13635,6 +13640,7 @@ async function checkTeacherPendingEvaluationsNotification(showToastOnLogin = fal
             if (tabBadge) tabBadge.style.display = 'none';
         }
     } catch (e) {
+        _teacherPendingEvalRetryAt = Date.now() + 120000;
         console.warn('checkTeacherPendingEvaluationsNotification:', e);
     } finally {
         _teacherPendingEvalInFlight = false;
@@ -17937,6 +17943,53 @@ function getSelectedScheduleWeekBounds() {
  * Synchronise la grille d'emploi du temps actuelle avec le serveur et le tableau principal,
  * en déplaçant les séances déjà saisies (originalJour/originalPeriode -> jour/periode) sans jamais injecter de fausses lignes vides.
  */
+// Une semaine par requête : le serveur ne doit pas traiter 38 semaines d'un seul coup.
+async function postScheduleReorganizationInWeeks(payload, onProgress) {
+    if (window.__scheduleWriteInFlight) throw new Error("Une application est déjà en cours. Attendez sa fin, puis enregistrez vos dernières modifications.");
+    const snapshot = JSON.parse(JSON.stringify(payload));
+    const weeks = Array.from(new Set(snapshot.weeks || [])).map(Number).filter(w => Number.isInteger(w) && w >= 1 && w <= 38);
+    if (!weeks.length) throw new Error("Aucune semaine valide sélectionnée.");
+    const completed = [];
+    let affectedWeeksCount = 0;
+    let totalUpdatedRows = 0;
+    const synchronizationWarnings = [];
+    window.__scheduleWriteInFlight = true;
+    try {
+        for (const w of weeks) {
+            if (onProgress) onProgress(completed.length, weeks.length, w);
+            let response;
+            try {
+                response = await fetch('/api/admin/reorganize-schedule', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ ...snapshot, weeks: [w], startWeek: w, endWeek: w })
+                });
+                const result = await response.json().catch(() => ({}));
+                if (!response.ok || result.success !== true) {
+                    throw new Error(result.error || ('Erreur serveur ' + response.status));
+                }
+                completed.push(w);
+                affectedWeeksCount += Number(result.affectedWeeksCount) || 0;
+                totalUpdatedRows += Number(result.totalUpdatedRows) || 0;
+                synchronizationWarnings.push(...(result.synchronizationWarnings || []));
+            } catch (error) {
+                const done = completed.length ? ' Semaines confirmées : ' + completed.join(', ') + '.' : '';
+                throw new Error('Semaine ' + w + ' : ' + error.message + '.' + done +
+                    ' Vérifiez l’état de cette semaine après actualisation avant de réessayer.');
+            }
+        }
+        return { success: true, affectedWeeksCount, totalUpdatedRows, completedWeeks: completed, synchronizationWarnings };
+    } finally {
+        window.__scheduleWriteInFlight = false;
+    }
+}
+
+function showScheduleSynchronizationWarning(result) {
+    if (result && result.synchronizationWarnings && result.synchronizationWarnings.length) {
+        alert("Emploi du temps enregistré. La synchronisation du suivi des devoirs reste à vérifier pour les semaines : " + result.synchronizationWarnings.join(', '));
+    }
+}
+
 async function syncCurrentClassScheduleDirectlyToTable(silent = true) {
     const sectionSel = document.getElementById('adminScheduleSectionSelect');
     const targetSection = (sectionSel && sectionSel.value) ? sectionSel.value : (currentSection || 'garcons');
@@ -17945,46 +17998,38 @@ async function syncCurrentClassScheduleDirectlyToTable(silent = true) {
     if (!selectedClass) return;
 
     const { selectedWeek, targetMode, startW, endW, targetWeeks } = getSelectedScheduleWeekBounds();
-    const curW = parseInt(currentWeek, 10) || selectedWeek;
-
-    // 1. Mise à jour locale immédiate du tableau en mémoire si la semaine active fait partie des semaines ciblées
-    if (targetSection === currentSection && Array.isArray(window.planData) && targetWeeks.includes(curW)) {
-        applyClassScheduleDirectlyToLocalPlanData(selectedClass, window.currentAdminScheduleSlots || []);
-    }
-
-    // 2. Sauvegarde serveur asynchrone pour persister sur la ou les semaines sélectionnées
     try {
-        const res = await fetch('/api/admin/reorganize-schedule', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                section: targetSection,
-                classe: selectedClass,
-                startWeek: startW,
-                endWeek: endW,
-                weeks: targetWeeks,
-                targetMode: targetMode,
-                slots: window.currentAdminScheduleSlots || [],
-                deletedSubjects: window.currentAdminScheduleDeletedSubjects || [],
-                applyFilledSchedule: true
-            })
+        const result = await postScheduleReorganizationInWeeks({
+            section: targetSection,
+            classe: selectedClass,
+            startWeek: startW,
+            endWeek: endW,
+            weeks: targetWeeks,
+            targetMode,
+            slots: window.currentAdminScheduleSlots || [],
+            deletedSubjects: window.currentAdminScheduleDeletedSubjects || [],
+            applyFilledSchedule: true
         });
-        if (res.ok) {
-            // Mettre à jour originalJour / originalPeriode après synchronisation réussie
+        // N'actualiser les positions d'origine et le tableau qu'après confirmation du serveur.
+        if (window.currentAdminScheduleClass === selectedClass) {
             (window.currentAdminScheduleSlots || []).forEach(s => {
                 s.originalJour = s.jour;
                 s.originalPeriode = s.periode;
             });
-            if (targetSection === currentSection && typeof fetchPlanData === 'function' && currentWeek) {
-                await fetchPlanData(currentWeek);
-            }
-            if (!silent && typeof showToastNotification === 'function') {
-                const weeksLabel = targetWeeks.length === 1 ? `Semaine ${targetWeeks[0]}` : `${targetWeeks.length} semaines`;
-                showToastNotification(`Séances de ${selectedClass} appliquées avec succès (${weeksLabel}) !`, 'success');
-            }
         }
+        if (targetSection === currentSection && typeof fetchPlanData === 'function' && currentWeek) {
+            await fetchPlanData(currentWeek);
+        }
+        if (!silent && typeof showToastNotification === 'function') {
+            showToastNotification('Séances de ' + selectedClass + ' appliquées sur ' + result.affectedWeeksCount + ' semaine(s) !', 'success');
+        }
+        showScheduleSynchronizationWarning(result);
+        return true;
     } catch (err) {
         console.warn('Erreur syncCurrentClassScheduleDirectlyToTable:', err);
+        if (silent) throw err;
+        alert("❌ Application de l'emploi du temps : " + err.message);
+        return false;
     }
 }
 
@@ -19598,36 +19643,20 @@ async function saveAndReorganizeSchedule(fromExcelBanner = false) {
             classSchedulesPayload[selectedClass] = window.currentAdminScheduleSlots;
         }
 
-        // Appliquer immédiatement en local sur le tableau si la semaine active fait partie des semaines ciblées (de la même section)
-        if (targetSection === currentSection && targetWeeks.includes(curW)) {
-            for (const [clsName, clsSlots] of Object.entries(classSchedulesPayload)) {
-                applyClassScheduleDirectlyToLocalPlanData(clsName, clsSlots || []);
-            }
-        }
-
-        const response = await fetch('/api/admin/reorganize-schedule', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                section: targetSection,
-                classe: selectedClass,
-                startWeek: startW,
-                endWeek: endW,
-                weeks: targetWeeks,
-                targetMode: targetMode,
-                slots: window.currentAdminScheduleSlots || [],
-                classSchedules: classSchedulesPayload,
-                deletedSubjects: window.currentAdminScheduleDeletedSubjects || [],
-                applyFilledSchedule: true
-            })
+        const resData = await postScheduleReorganizationInWeeks({
+            section: targetSection,
+            classe: selectedClass,
+            startWeek: startW,
+            endWeek: endW,
+            weeks: targetWeeks,
+            targetMode,
+            slots: window.currentAdminScheduleSlots || [],
+            classSchedules: classSchedulesPayload,
+            deletedSubjects: window.currentAdminScheduleDeletedSubjects || [],
+            applyFilledSchedule: true
+        }, (done, total, week) => {
+            if (saveBtn) saveBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Semaine ' + week + ' (' + (done + 1) + '/' + total + ')';
         });
-
-        if (!response.ok) {
-            const errData = await response.json().catch(() => ({}));
-            throw new Error(errData.error || ('Erreur serveur ' + response.status));
-        }
-
-        const resData = await response.json();
 
         if (targetSection === currentSection && typeof fetchPlanData === 'function' && currentWeek) {
             await fetchPlanData(currentWeek);
@@ -19636,7 +19665,8 @@ async function saveAndReorganizeSchedule(fromExcelBanner = false) {
         await loadAdminScheduleForClass();
 
         const appliedClassesLabel = Object.keys(classSchedulesPayload).join(', ') || selectedClass;
-        const weeksDesc = targetWeeks.length === 1 ? `Semaine ${targetWeeks[0]}` : `${resData.affectedWeeksCount || targetWeeks.length} semaine(s)`;
+        const weeksDesc = targetWeeks.length === 1 ? `Semaine ${targetWeeks[0]}` : `${resData.affectedWeeksCount} semaine(s)`;
+        showScheduleSynchronizationWarning(resData);
         if (typeof showToastNotification === 'function') {
             showToastNotification(`Emploi du temps (${appliedClassesLabel}) appliqué avec succès sur ${weeksDesc} de la section ${targetSection.toUpperCase()} tout en conservant 100% des données déjà saisies !`, 'success');
         }
