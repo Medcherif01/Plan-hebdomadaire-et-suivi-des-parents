@@ -4,7 +4,7 @@
   "description": "Application de gestion de plans hebdomadaires",
   "main": "api/index.js",
   "scripts": {
-    "build": "echo 'Build complete'",
+    "build": "node --check api/index.js && node --check worker.mjs",
     "start": "node api/index.js",
     "dev": "node api/index.js",
     "lint": "node -c api/index.js",
