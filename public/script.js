@@ -4037,6 +4037,9 @@
                 displayAlert("login_title", true); 
                 return; 
             } 
+            const requestToken = {};
+            window.__planLoadToken = requestToken;
+            const isCurrentPlanRequest = () => window.__planLoadToken === requestToken;
             console.log(`fetchPlanData S${week} (${currentSection}) pour ${loggedInUser}, crossSection=${showCrossSectionView}`); 
             displayAlert('loading_data_week', false, { week: week }); 
             showProgressBar(); 
@@ -4086,13 +4089,21 @@
                 const fetchSignal = window._planFetchAbortController ? window._planFetchAbortController.signal : undefined;
 
                 // 1. Charger les données de la section active
-                const r = await fetch(`/api/plans/${week}?section=${currentSection}`, { signal: fetchSignal }); 
+                const planUrl = `/api/plans/${week}?section=${encodeURIComponent(currentSection)}`;
+                let r = await fetch(planUrl, { signal: fetchSignal, cache: 'no-store' });
+                if (r.status === 503 && isCurrentPlanRequest()) {
+                    await new Promise(resolve => setTimeout(resolve, 900));
+                    if (!isCurrentPlanRequest()) return;
+                    r = await fetch(planUrl, { signal: fetchSignal, cache: 'no-store' });
+                }
+                if (!isCurrentPlanRequest()) return;
                 updateProgressBar(60); 
                 if (!r.ok) {
                     const d = await r.json().catch(() => null); 
                     throw new Error(d?.message || `Err ${r.status}`);
                 } 
-                const fetched = await r.json(); 
+                const fetched = await r.json();
+                if (!isCurrentPlanRequest()) return;
                 let primaryRows = [];
                 if (fetched && typeof fetched === 'object') {
                     primaryRows = fetched.planData || []; 
@@ -4134,9 +4145,11 @@
                 if (showCrossSectionView && (currentSection === 'garcons' || currentSection === 'filles')) {
                     const oppositeSection = currentSection === 'garcons' ? 'filles' : 'garcons';
                     try {
-                        const oppRes = await fetch(`/api/plans/${week}?section=${oppositeSection}`);
+                        const oppRes = await fetch(`/api/plans/${week}?section=${oppositeSection}`, { signal: fetchSignal, cache: 'no-store' });
+                        if (!isCurrentPlanRequest()) return;
                         if (oppRes.ok) {
                             const oppJson = await oppRes.json();
+                            if (!isCurrentPlanRequest()) return;
                             const rawOppRows = (oppJson && Array.isArray(oppJson.planData)) ? oppJson.planData : [];
                             crossSectionPlanData = rawOppRows.map(r => {
                                 if (!r || typeof r !== 'object') return null;
@@ -4164,6 +4177,7 @@
                             }).filter(Boolean);
                         }
                     } catch (oppErr) {
+                        if (!isCurrentPlanRequest()) return;
                         console.warn('Erreur chargement lecture seule section opposée:', oppErr);
                         crossSectionPlanData = [];
                     }
@@ -4218,7 +4232,7 @@
                 updateActionButtonsState(planData.length > 0); 
                 updateProgressBar(100); 
             } catch(e) { 
-                if (e && e.name === 'AbortError') return;
+                if (!isCurrentPlanRequest() || (e && e.name === 'AbortError')) return;
                 console.error("Err fetchPlanData:", e); 
                 displayAlert('error_loading_week', true, { week: week, error: e.message }); 
                 planData = []; 
@@ -4231,11 +4245,14 @@
                 sortAndDisplay(); 
                 displayClassNotes(); 
                 checkAndDisplayIncompleteTeachers(); 
-                updateProgressBar(0); 
-                updateActionButtonsState(false); 
+                updateProgressBar(0);
+                updateActionButtonsState(false);
             } finally {
-                hideProgressBar();
-            } 
+                if (isCurrentPlanRequest()) {
+                    window.__planLoadToken = null;
+                    hideProgressBar();
+                }
+            }
         }
         
         function makeTableColumnsResizable() {
@@ -5268,7 +5285,7 @@ function displayPlanTable(data) {
 
             const buildTableRow = (rowObj, rIdx) => {
                 if (rowObj && !rowObj._originalCopy) {
-                    rowObj._originalCopy = { ...rowObj };
+                    rowObj._originalCopy = planRowWithoutUiCopy(rowObj);
                 }
                 const tr = document.createElement('tr');
                 tr._rowObj = rowObj;
@@ -6237,6 +6254,11 @@ function displayPlanTable(data) {
                 adminDelBtn.style.display = (isAdmin && isEnabled && planData && planData.length > 0) ? 'inline-flex' : 'none';
             }
         }
+        function planRowWithoutUiCopy(row) {
+            if (!row || typeof row !== 'object') return row;
+            const { _originalCopy, ...data } = row;
+            return data;
+        }
         async function saveRow(rowData, tableRowElement) { 
             if(!rowData||typeof rowData!=='object'){displayAlert('invalid_row',true); return;} 
             if(rowData.isReadOnlyCrossSection) {
@@ -6270,14 +6292,14 @@ function displayPlanTable(data) {
                     headers:{'Content-Type':'application/json'},
                     body:JSON.stringify({
                         week:currentWeek,
-                        data:rowData,
-                        originalData: rowData._originalCopy || null,
+                        data:planRowWithoutUiCopy(rowData),
+                        originalData: planRowWithoutUiCopy(rowData._originalCopy) || null,
                         section: rowData._section || currentSection
                     })
                 }); 
                 const result=await response.json(); 
                 if(!response.ok){throw new Error(result.message||`Erreur ${response.status}`);} 
-                rowData._originalCopy = { ...rowData };
+                rowData._originalCopy = planRowWithoutUiCopy(rowData);
                 if(tableRowElement){
                     tableRowElement.classList.remove('modified');
                     tableRowElement.style.backgroundColor = '';
@@ -6623,8 +6645,8 @@ function displayPlanTable(data) {
                         week: currentWeek,
                         section: currentSection,
                         rows: rowsToSave.map(r => ({
-                            data: r,
-                            originalData: r._originalCopy || null
+                            data: planRowWithoutUiCopy(r),
+                            originalData: planRowWithoutUiCopy(r._originalCopy) || null
                         }))
                     })
                 });
@@ -6635,7 +6657,7 @@ function displayPlanTable(data) {
                     const updK = findHKey('updatedAt');
 
                     rowsToSave.forEach(rowData => {
-                        rowData._originalCopy = { ...rowData };
+                        rowData._originalCopy = planRowWithoutUiCopy(rowData);
                         if (updK) rowData[updK] = savedAt;
                     });
 
@@ -6679,14 +6701,14 @@ function displayPlanTable(data) {
                         headers: { 'Content-Type': 'application/json' }, 
                         body: JSON.stringify({ 
                             week: currentWeek, 
-                            data: rowData, 
-                            originalData: rowData._originalCopy || null,
+                            data: planRowWithoutUiCopy(rowData), 
+                            originalData: planRowWithoutUiCopy(rowData._originalCopy) || null,
                             section: rowData._section || currentSection 
                         }) 
                     }); 
                     const result = await response.json(); 
                     if (!response.ok) { throw new Error(result.message || `Erreur ${response.status} L${i + 1}`); } 
-                    rowData._originalCopy = { ...rowData };
+                    rowData._originalCopy = planRowWithoutUiCopy(rowData);
                     successCount++; 
                     const tr = findTableRowElement(rowData, i); 
                     if (tr) { 
@@ -13457,7 +13479,7 @@ function contactParentFromEval(studentName, parentPhone, studentClass, subject, 
 let _teacherUnreadInFlight = false;
 let _teacherUnreadRetryAt = 0;
 async function checkTeacherUnreadMessagesNotification() {
-    if (_teacherUnreadInFlight || window.__scheduleWriteInFlight || Date.now() < _teacherUnreadRetryAt) return;
+    if (_teacherUnreadInFlight || window.__planLoadToken || window.__scheduleWriteInFlight || Date.now() < _teacherUnreadRetryAt) return;
     try {
         const isConnected = (typeof loggedInUser !== 'undefined' && loggedInUser);
         const headerBtn = document.getElementById('teacherHeaderMsgBtn');
@@ -13586,7 +13608,7 @@ let _teacherPendingEvalRetryAt = 0;
 let _lastTeacherPendingEvalData = { pendingCount: 0, items: [], teachersSummary: [] };
 
 async function checkTeacherPendingEvaluationsNotification(showToastOnLogin = false) {
-    if (_teacherPendingEvalInFlight || window.__scheduleWriteInFlight || Date.now() < _teacherPendingEvalRetryAt) return;
+    if (_teacherPendingEvalInFlight || window.__planLoadToken || window.__scheduleWriteInFlight || Date.now() < _teacherPendingEvalRetryAt) return;
     try {
         const isConnected = (typeof loggedInUser !== 'undefined' && loggedInUser);
         const headerBtn = document.getElementById('teacherHeaderHwNotifBtn');

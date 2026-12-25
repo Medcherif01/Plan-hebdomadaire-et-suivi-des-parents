@@ -732,7 +732,16 @@ const isDualMusicTeacher = isDualSectionTeacher;
 // ========================================================================
 // SÉPARATION STRICTE ET DÉFINITIVE DES SECTIONS
 // ========================================================================
+const _classNameCacheServer = new Map();
 function cleanClassNameServer(rawClass) {
+  if (typeof rawClass !== 'string') return cleanClassNameUncachedServer(rawClass);
+  if (_classNameCacheServer.has(rawClass)) return _classNameCacheServer.get(rawClass);
+  const result = cleanClassNameUncachedServer(rawClass);
+  if (_classNameCacheServer.size >= 512) _classNameCacheServer.clear();
+  _classNameCacheServer.set(rawClass, result);
+  return result;
+}
+function cleanClassNameUncachedServer(rawClass) {
   if (!rawClass) return '';
   let str = String(rawClass).trim();
   if (!str || str === '—' || str === '-' || str === '–') return '';
@@ -763,6 +772,10 @@ function isClassAllowedInSection(className, section) {
   return true;
 }
 
+const _maleTeacherSet = new Set(maleTeachers.map(t => t.toLowerCase()));
+const _femaleTeacherSet = new Set(femaleTeachers.map(t => t.toLowerCase()));
+const _primaryTeacherSet = new Set(primaireTeachers.map(t => t.toLowerCase()));
+const _kindergartenTeacherSet = new Set(maternelleTeachers.map(t => t.toLowerCase()));
 function isTeacherAllowedInSection(teacherName, section) {
   if (!teacherName) return true;
   const t = String(teacherName).trim();
@@ -775,10 +788,10 @@ function isTeacherAllowedInSection(teacherName, section) {
     return sec === 'filles' || sec === 'primaire';
   }
 
-  const inMale = maleTeachers.some(m => m.toLowerCase() === tLow);
-  const inFemale = femaleTeachers.some(f => f.toLowerCase() === tLow) && !isAmalSoleTeacher(t);
-  const inPrimaire = primaireTeachers.some(p => p.toLowerCase() === tLow) && !isAmalSoleTeacher(t);
-  const inMaternelle = maternelleTeachers.some(m => m.toLowerCase() === tLow);
+  const inMale = _maleTeacherSet.has(tLow);
+  const inFemale = _femaleTeacherSet.has(tLow);
+  const inPrimaire = _primaryTeacherSet.has(tLow);
+  const inMaternelle = _kindergartenTeacherSet.has(tLow);
 
   if (sec === 'garcons') {
     if (inFemale || inPrimaire || inMaternelle || isAmalArabeTeacher(t)) return false;
@@ -892,6 +905,9 @@ function filterPlanDataBySection(rows, section) {
       continue;
     }
     const copy = { ...r };
+    // _originalCopy is browser edit state, not a school record.
+    // Never send or persist its recursively nested copies.
+    delete copy._originalCopy;
     if (isRowAllowedForSection(copy, sec)) {
       result.push(copy);
     }
@@ -1854,7 +1870,8 @@ async function connectToDatabase() {
         connectTimeoutMS: 8000,
         serverSelectionTimeoutMS: 8000,
         socketTimeoutMS: 15000,
-        maxPoolSize: 2,
+        maxPoolSize: 1,
+        maxConnecting: 1,
         minPoolSize: 0
       });
       try {
@@ -1974,7 +1991,16 @@ const fieldKeyAliasesServer = {
   'support': ['support', 'supports', 'ressources', 'الدعم', 'المرفقات', 'lien', 'liens']
 };
 
+const _dayNameCacheServer = new Map();
 function extractDayNameFromString(dayString) {
+  if (typeof dayString !== 'string') return null;
+  if (_dayNameCacheServer.has(dayString)) return _dayNameCacheServer.get(dayString);
+  const result = extractDayNameUncachedServer(dayString);
+  if (_dayNameCacheServer.size >= 512) _dayNameCacheServer.clear();
+  _dayNameCacheServer.set(dayString, result);
+  return result;
+}
+function extractDayNameUncachedServer(dayString) {
   if (!dayString || typeof dayString !== 'string') return null;
   const trimmed = dayString.trim();
   const dayMap = {
@@ -8424,6 +8450,45 @@ app.get('/api/general-evaluations', async (req, res) => {
   }
 });
 
+// Exclude transient editing snapshots at the database boundary. Projection
+// never updates the stored records; every real lesson/homework field is retained.
+const PLAN_WITHOUT_UI_COPY = { projection: { 'data._originalCopy': 0 } };
+function buildWorkerPlanReadPipeline(section, week) {
+  const docId = `${section}_${week}`;
+  const matchWeek = { week, section };
+  const lookup = (from, as, pipeline) => ({ $lookup: { from, as, pipeline } });
+  return [
+    { $match: { _id: docId } },
+    { $limit: 1 },
+    { $unset: 'data._originalCopy' },
+    lookup('lessonPlans', '_cfLessonPlans', [
+      { $match: matchWeek }, { $project: { _id: 1 } }
+    ]),
+    lookup('weeklyLessonPlans', '_cfWeeklyPlans', [
+      { $match: matchWeek }, { $project: { classe: 1, _id: 0 } }
+    ]),
+    lookup('class_schedules', '_cfSchedules', [
+      { $match: { section } }, { $limit: 1 }, { $project: { _id: 1 } }
+    ]),
+    lookup('class_subject_teachers', '_cfTeachers', [
+      { $match: { section } }, { $project: { classe: 1, matiere: 1, enseignant: 1, _id: 0 } }
+    ]),
+    lookup('published_plans', '_cfPublication', [
+      { $match: { $or: [
+        { _id: docId }, { week, section }, { week: String(week), section },
+        { _id: `all_${week}` }, { week, section: 'all' }
+      ] } },
+      { $limit: 1 }, { $project: { published: 1, isPublishedToParents: 1 } }
+    ]),
+    lookup('special_days', '_cfSpecialDays', [
+      { $match: {
+        $or: [{ section }, { section: 'all' }, { section: { $exists: false } }],
+        week: { $in: [week, String(week)] }
+      } }
+    ])
+  ];
+}
+
 app.get('/api/plans/:week', async (req, res) => {
   const weekNumber = parseInt(req.params.week, 10);
   const section = req.query.section || 'garcons';
@@ -8432,14 +8497,25 @@ app.get('/api/plans/:week', async (req, res) => {
     const db = await connectToDatabase();
     
     const docId = `${section}_${weekNumber}`;
-    let planDocument = await db.collection('plans').findOne({ _id: docId });
+    // In Workers, let Atlas join small related documents and discard UI-only
+    // snapshots before BSON decoding. Nothing is written by this aggregation.
+    let bundledPlan = null;
+    if (IS_CLOUDFLARE_WORKER && !(db instanceof InMemoryDb) && typeof section === 'string') {
+      try {
+        bundledPlan = await db.collection('plans').aggregate(buildWorkerPlanReadPipeline(section, weekNumber)).next();
+      } catch (err) {
+        // Keep the original read path for Atlas versions/large legacy documents.
+        console.warn('Lecture groupée du plan indisponible:', err.codeName || err.code || 'aggregate');
+      }
+    }
+    let planDocument = bundledPlan || await db.collection('plans').findOne({ _id: docId }, PLAN_WITHOUT_UI_COPY);
     if (!planDocument) {
       planDocument = await db.collection('plans').findOne({
         $or: [
           { week: weekNumber, section: section },
           { week: String(weekNumber), section: section }
         ]
-      });
+      }, PLAN_WITHOUT_UI_COPY);
       if (planDocument) {
         planDocument._id = docId;
         planDocument.section = section;
@@ -8453,10 +8529,13 @@ app.get('/api/plans/:week', async (req, res) => {
     }
     
     if (planDocument) {
-      const [lessonPlans, weeklyPlans, existingSchedCount, subTeacherDocs, pubDoc, specialDays] = await Promise.all([
+      const [lessonPlans, weeklyPlans, existingSchedCount, subTeacherDocs, pubDoc, specialDays] = bundledPlan
+        ? [bundledPlan._cfLessonPlans, bundledPlan._cfWeeklyPlans, bundledPlan._cfSchedules.length,
+           bundledPlan._cfTeachers, bundledPlan._cfPublication[0] || null, bundledPlan._cfSpecialDays]
+        : await Promise.all([
         db.collection('lessonPlans').find({ week: weekNumber, section: section }, { projection: { _id: 1 } }).toArray(),
         db.collection('weeklyLessonPlans').find({ week: weekNumber, section: section }, { projection: { classe: 1 } }).toArray(),
-        db.collection('class_schedules').countDocuments({ section }).catch(() => 1),
+        db.collection('class_schedules').findOne({ section }, { projection: { _id: 1 } }).then(doc => doc ? 1 : 0).catch(() => 1),
         db.collection('class_subject_teachers').find({ section }).toArray(),
         db.collection('published_plans').findOne({
           $or: [
@@ -8584,7 +8663,7 @@ app.get('/api/plans/:week', async (req, res) => {
       let canonicalTemplatesDocs = await db.collection('class_schedules').find({ section }).toArray();
       if (!canonicalTemplatesDocs || canonicalTemplatesDocs.length === 0) {
         // Chercher un autre plan de la même section pour en extraire la structure d'emploi du temps
-        const otherSecPlans = await db.collection('plans').find({ section }).toArray();
+        const otherSecPlans = await db.collection('plans').find({ section }, PLAN_WITHOUT_UI_COPY).toArray();
         let bestPlan = null;
         let bestCount = 0;
         for (const sp of otherSecPlans) {
@@ -8800,7 +8879,7 @@ app.post('/api/save-plan', async (req, res) => {
     const completedData = ensureAllPeriods1To8ForPlan(cleanSectionData, section, weekNumber);
 
     // Récupérer le plan existant pour préserver les notes, leçons et devoirs saisis par les enseignants UNIQUEMENT si la matière correspond au créneau
-    const existingDoc = await db.collection('plans').findOne({ _id: docId });
+    const existingDoc = await db.collection('plans').findOne({ _id: docId }, PLAN_WITHOUT_UI_COPY);
     const existingData = (existingDoc && Array.isArray(existingDoc.data)) ? existingDoc.data : [];
 
     const mergedData = completedData.map(item => {
@@ -9189,6 +9268,7 @@ app.post('/api/save-row', async (req, res) => {
     return res.status(403).json({ message: 'Enseignant(e) d\'une autre section non autorisé(e) dans cette section.' });
   }
   delete rowData.isReadOnlyCrossSection;
+        delete rowData._originalCopy;
   rowData._section = section;
 
   try {
@@ -9197,7 +9277,7 @@ app.post('/api/save-row', async (req, res) => {
     const now = new Date();
 
     const result = await withPlanLock(docId, async () => {
-      let planDoc = await db.collection('plans').findOne({ _id: docId });
+      let planDoc = await db.collection('plans').findOne({ _id: docId }, PLAN_WITHOUT_UI_COPY);
       if (!planDoc) {
         planDoc = { _id: docId, section: section, week: weekNumber, data: [], updatedAt: now };
       }
@@ -9267,7 +9347,7 @@ app.post('/api/save-rows-batch', async (req, res) => {
     const now = new Date();
 
     const result = await withPlanLock(docId, async () => {
-      let planDoc = await db.collection('plans').findOne({ _id: docId });
+      let planDoc = await db.collection('plans').findOne({ _id: docId }, PLAN_WITHOUT_UI_COPY);
       if (!planDoc) {
         planDoc = { _id: docId, section: section, week: weekNumber, data: [], updatedAt: now };
       }
@@ -9290,6 +9370,7 @@ app.post('/api/save-rows-batch', async (req, res) => {
         if (rowData[ensK] && !isTeacherAllowedInSection(rowData[ensK], section)) return;
 
         delete rowData.isReadOnlyCrossSection;
+        delete rowData._originalCopy;
         const originalData = item.originalData || null;
         rowData._section = section;
 
@@ -11898,7 +11979,7 @@ app.post('/api/admin/reorganize-schedule', async (req, res) => {
             { week: w, section: section },
             { week: String(w), section: section }
           ]
-        });
+        }, PLAN_WITHOUT_UI_COPY);
 
         const hasExistingPlanData = Boolean(planDoc && Array.isArray(planDoc.data) && planDoc.data.length > 0);
         // Si la semaine est vide et qu'on n'est pas en mode d'application explicite sur cette semaine/plage, ne pas créer de semaine vide
