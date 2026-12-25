@@ -11,7 +11,10 @@
     "build:cloudflare": "node scripts/prepare-cloudflare.cjs && node --check api/index.js && node --check worker.mjs",
     "deploy:cloudflare": "wrangler deploy",
     "check:cloudflare": "wrangler deploy --dry-run --outdir .wrangler/check",
-    "test:cloudflare": "npm run check:cloudflare && node scripts/smoke-cloudflare.cjs"
+    "test:cloudflare": "npm run check:cloudflare && node scripts/smoke-cloudflare.cjs",
+    "cloudflare:secret:mongo": "wrangler secret put MONGO_URL --config wrangler.jsonc",
+    "cloudflare:secrets:list": "wrangler secret list --config wrangler.jsonc",
+    "cloudflare:check-db": "node scripts/check-cloudflare-db.cjs"
   },
   "dependencies": {
     "@google/genai": "3.12.0",
