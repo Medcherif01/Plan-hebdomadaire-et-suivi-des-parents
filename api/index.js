@@ -3001,12 +3001,20 @@ function resolveTargetSectionsForImportedRow(row, rawClassVal, teacherVal, sheet
 }
 
 // Helper pour synchroniser les devoirs et travaux du plan hebdomadaire vers teacher_homeworks (pour l'Espace Parent & Suivi)
-async function syncHomeworksFromPlanRowsToSuivi(db, planRows, section, weekNumber) {
+// Écritures groupées et bornées : une opération réseau par lot, pas par séance.
+async function writeBulkInChunks(collection, operations, size = 25) {
+  for (let i = 0; i < operations.length; i += size) {
+    await collection.bulkWrite(operations.slice(i, i + size), { ordered: true });
+  }
+}
+
+async function syncHomeworksFromPlanRowsToSuivi(db, planRows, section, weekNumber, { strict = false } = {}) {
   try {
     if (!Array.isArray(planRows) || planRows.length === 0) return 0;
     const datesNode = typeof getSectionWeekDates === 'function' ? getSectionWeekDates(section, weekNumber) : null;
     const weekStartDate = datesNode?.start ? new Date(datesNode.start + 'T00:00:00Z') : null;
     let hwCount = 0;
+    const operations = [];
 
     for (const r of planRows) {
       if (!r || typeof r !== 'object') continue;
@@ -3044,9 +3052,9 @@ async function syncHomeworksFromPlanRowsToSuivi(db, planRows, section, weekNumbe
       }
 
       const hwId = `planhw_${section}_W${weekNumber}_${cls}_${matchedDay}_P${perRaw}_${mat}`.replace(/\s+/g, '_');
-      await db.collection('teacher_homeworks').updateOne(
-        { _id: hwId },
-        {
+      operations.push({ updateOne: {
+        filter: { _id: hwId },
+        update: {
           $set: {
             _id: hwId,
             section,
@@ -3068,13 +3076,15 @@ async function syncHomeworksFromPlanRowsToSuivi(db, planRows, section, weekNumbe
             updatedAt: new Date()
           }
         },
-        { upsert: true }
-      );
+        upsert: true
+      }});
       if (hasHw) hwCount++;
     }
+    await writeBulkInChunks(db.collection('teacher_homeworks'), operations);
     return hwCount;
   } catch (err) {
     console.warn('Note syncHomeworksFromPlanRowsToSuivi:', err.message);
+    if (strict) throw err;
     return 0;
   }
 }
@@ -5854,6 +5864,37 @@ app.get('/api/teacher-homeworks', async (req, res) => {
 // ============================================================================
 // NOTIFICATIONS ENSEIGNANTS : DEVOIRS DES ÉLÈVES EN ATTENTE D'ÉVALUATION
 // ============================================================================
+// Le compteur d'évaluations n'a besoin que des séances portant un devoir.
+async function readPendingHomeworkPlans(db, query) {
+  const plans = db.collection('plans');
+  if (db instanceof InMemoryDb || typeof plans.aggregate !== 'function') {
+    return readPlanDocuments(db, query, ['Leçon', 'Travaux de classe', 'Support', 'Objectifs', '_originalCopy']);
+  }
+  const cursor = plans.aggregate([
+    { $match: query },
+    { $project: {
+      week: 1, section: 1,
+      data: { $filter: {
+        input: { $cond: [
+          { $isArray: '$data' }, '$data',
+          { $cond: [{ $isArray: '$rowsData' }, '$rowsData', []] }
+        ] },
+        as: 'row',
+        // Conserver les anciennes entêtes non canoniques pour findKey.
+        cond: { $cond: [
+          { $eq: [{ $type: '$row.Devoirs' }, 'string'] },
+          { $not: [{ $in: [{ $toLower: { $trim: { input: '$row.Devoirs' } } }, ['', '-', '—', 'aucun', 'sans']] }] },
+          true
+        ] }
+      } }
+    } },
+    { $unset: ['data.Leçon', 'data.Travaux de classe', 'data.Support', 'data.Objectifs', 'data._originalCopy'] },
+    { $match: { 'data.0': { $exists: true } } }
+  ]);
+  if (IS_CLOUDFLARE_WORKER && typeof cursor.batchSize === 'function') cursor.batchSize(4);
+  return cursor.toArray();
+}
+
 async function computePendingEvaluationsSummary(db, { teacher = '', tableTeacher = '', section = 'garcons', isAdminView = false } = {}) {
   const cleanSectionReq = String(section || 'garcons').trim().toLowerCase();
   const allowedSections = ['garcons', 'filles', 'primaire', 'maternelle', 'all'];
@@ -5866,7 +5907,7 @@ async function computePendingEvaluationsSummary(db, { teacher = '', tableTeacher
   const evalQuery = isAllSections ? {} : { section: effectiveSectionReq };
 
   const [allPlanDocs, subTeacherDocs, weeksConfigDoc, allUsers, allEvaluations] = await Promise.all([
-    readPlanDocuments(db, planQuery, ['Leçon', 'Travaux de classe', 'Support', 'Objectifs', '_originalCopy']),
+    readPendingHomeworkPlans(db, planQuery),
     db.collection('class_subject_teachers').find(isAllSections ? {} : { section: effectiveSectionReq }).toArray(),
     db.collection('school_weeks_config').find({}).toArray(),
     db.collection('users').find({}).toArray().catch(() => []),
@@ -9065,7 +9106,7 @@ function withPlanLock(docId, asyncFn) {
     if (planLocks.get(docId) === currentPromise) {
       planLocks.delete(docId);
     }
-  });
+  }).catch(() => {});
   return currentPromise;
 }
 
@@ -11812,46 +11853,37 @@ app.post('/api/admin/reorganize-schedule', async (req, res) => {
       schedulesToApply[cls] = cleanSlotsList;
     }
 
-    // Sauvegarder l'emploi du temps canonique dans class_schedules et les liaisons Matière ➔ Enseignant (strictement pour cette section)
+    // Une seule écriture par emploi et par liaison matière/enseignant distincte.
     const nowAuto = new Date();
-    try {
-      for (const [cls, clsSlots] of Object.entries(schedulesToApply)) {
-        const cleanSlotsForDb = clsSlots.map(s => ({
-          jour: s.jour,
-          periode: s.periode,
-          matiere: s.matiere,
-          enseignant: s.enseignant
-        }));
-        await db.collection('class_schedules').updateOne(
-          { section, classe: cls },
-          {
-            $set: {
-              section,
-              classe: cls,
-              slots: cleanSlotsForDb,
-              updatedAt: nowAuto
-            }
-          },
-          { upsert: true }
-        );
-
-        // Mettre à jour les liaisons actives Matière ➔ Enseignant de cette section
-        for (const slot of clsSlots) {
-          if (slot.matiere && slot.enseignant && slot.enseignant.trim() && isTeacherAllowedInSection(slot.enseignant, section)) {
-            await db.collection('class_subject_teachers').updateOne(
-              { section, classe: cls, matiere: slot.matiere.trim() },
-              { $set: { section, classe: cls, matiere: slot.matiere.trim(), enseignant: slot.enseignant.trim(), updatedAt: nowAuto } },
-              { upsert: true }
-            );
-          }
-        }
+    const scheduleOperations = [];
+    const teacherOperations = new Map();
+    for (const [cls, clsSlots] of Object.entries(schedulesToApply)) {
+      scheduleOperations.push({ updateOne: {
+        filter: { section, classe: cls },
+        update: { $set: {
+          section, classe: cls,
+          slots: clsSlots.map(s => ({ jour: s.jour, periode: s.periode, matiere: s.matiere, enseignant: s.enseignant })),
+          updatedAt: nowAuto
+        }},
+        upsert: true
+      }});
+      for (const slot of clsSlots) {
+        const matiere = String(slot.matiere || '').trim();
+        const enseignant = String(slot.enseignant || '').trim();
+        if (!matiere || !enseignant || !isTeacherAllowedInSection(enseignant, section)) continue;
+        teacherOperations.set(JSON.stringify([cls, matiere]), { updateOne: {
+          filter: { section, classe: cls, matiere },
+          update: { $set: { section, classe: cls, matiere, enseignant, updatedAt: nowAuto }},
+          upsert: true
+        }});
       }
-    } catch (saveErr) {
-      console.warn('Note: Sauvegarde automatique class_schedules / class_subject_teachers:', saveErr.message);
     }
+    await writeBulkInChunks(db.collection('class_schedules'), scheduleOperations);
+    await writeBulkInChunks(db.collection('class_subject_teachers'), Array.from(teacherOperations.values()));
 
     let affectedWeeksCount = 0;
     let totalUpdatedRows = 0;
+    const synchronizationWarnings = [];
     const now = new Date();
     const normSubj = (s) => String(s || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 
@@ -11964,7 +11996,8 @@ app.post('/api/admin/reorganize-schedule', async (req, res) => {
                 const dev = String(oldRow[findKey(oldRow, 'Devoirs')] || '').trim();
                 const tra = String(oldRow[findKey(oldRow, 'Travaux de classe')] || '').trim();
                 const sup = String(oldRow[findKey(oldRow, 'Support')] || '').trim();
-                return Boolean((lec && lec !== '—') || (dev && dev !== '—') || (tra && tra !== '—') || (sup && sup !== '—'));
+                const obj = String(oldRow[findKey(oldRow, 'Objectifs')] || '').trim();
+                return Boolean((lec && lec !== '—') || (dev && dev !== '—') || (tra && tra !== '—') || (sup && sup !== '—') || (obj && obj !== '—'));
               });
 
               // Sinon, n'importe quelle ancienne ligne de la même matière non encore utilisée
@@ -12047,7 +12080,8 @@ app.post('/api/admin/reorganize-schedule', async (req, res) => {
             const dev = String(oldRow[findKey(oldRow, 'Devoirs')] || '').trim();
             const tra = String(oldRow[findKey(oldRow, 'Travaux de classe')] || '').trim();
             const sup = String(oldRow[findKey(oldRow, 'Support')] || '').trim();
-            if ((lec && lec !== '—') || (dev && dev !== '—') || (tra && tra !== '—') || (sup && sup !== '—')) {
+            const obj = String(oldRow[findKey(oldRow, 'Objectifs')] || '').trim();
+            if ((lec && lec !== '—') || (dev && dev !== '—') || (tra && tra !== '—') || (sup && sup !== '—') || (obj && obj !== '—')) {
               usedOldRows.add(oldRow);
               remappedClassRows.push(oldRow);
             }
@@ -12070,8 +12104,14 @@ app.post('/api/admin/reorganize-schedule', async (req, res) => {
 
         if (weekModified) {
           const targetDocId = planDoc ? planDoc._id : docId;
-          await db.collection('plans').updateOne(
-            { _id: targetDocId },
+          // Ne pas écraser un plan modifié par un autre enseignant pendant la lecture.
+          const filter = { _id: targetDocId };
+          if (planDoc && !(db instanceof InMemoryDb)) {
+            filter.updatedAt = Object.prototype.hasOwnProperty.call(planDoc, 'updatedAt')
+              ? planDoc.updatedAt : { $exists: false };
+          }
+          const writeResult = await db.collection('plans').updateOne(
+            filter,
             {
               $set: {
                 _id: targetDocId,
@@ -12081,12 +12121,24 @@ app.post('/api/admin/reorganize-schedule', async (req, res) => {
                 updatedAt: now
               }
             },
-            { upsert: true }
+            { upsert: !planDoc }
           );
-          try {
-            await syncHomeworksFromPlanRowsToSuivi(db, weekRows, section, w);
-          } catch (e) {}
+          if (planDoc && writeResult.matchedCount === 0) {
+            const conflict = new Error('La semaine ' + w + ' a été modifiée simultanément. Rechargez-la avant de réappliquer.');
+            conflict.code = 'SCHEDULE_CONFLICT';
+            throw conflict;
+          }
           affectedWeeksCount++;
+          try {
+            // Les autres classes de la semaine n'ont pas été modifiées : ne pas réécrire leurs devoirs.
+            const changedRows = weekRows.filter(row => {
+              const cls = row && row[findKey(row, 'Classe')];
+              return cls && Object.keys(schedulesToApply).some(c => isClassMatchServer(cls, c));
+            });
+            await syncHomeworksFromPlanRowsToSuivi(db, changedRows, section, w, { strict: true });
+          } catch (e) {
+            synchronizationWarnings.push(w);
+          }
         }
       });
     }
@@ -12098,6 +12150,7 @@ app.post('/api/admin/reorganize-schedule', async (req, res) => {
       message: `Emploi du temps appliqué avec succès pour la section ${section} (${affectedWeeksCount} semaine(s) actualisée(s) tout en conservant 100% des données déjà saisies).`,
       affectedWeeksCount,
       totalUpdatedRows,
+      synchronizationWarnings,
       startWeek: sWeek,
       endWeek: eWeek,
       weeks: targetWeeksList,
@@ -12105,8 +12158,8 @@ app.post('/api/admin/reorganize-schedule', async (req, res) => {
       targetMode
     });
   } catch (error) {
-    console.error('Erreur /api/admin/reorganize-schedule:', error);
-    res.status(500).json({ error: 'Erreur lors de l\'application de l\'emploi du temps: ' + error.message });
+    console.error('Erreur /api/admin/reorganize-schedule:', error?.name, error?.code, error?.message);
+    res.status(error?.code === 'SCHEDULE_CONFLICT' ? 409 : 500).json({ error: 'Erreur lors de l\'application de l\'emploi du temps: ' + error.message });
   }
 });
 
