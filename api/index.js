@@ -122,6 +122,35 @@ function getRuntimeEnvVar(name) {
   return '';
 }
 
+// Backup/test hosting keeps the shared school database behind a private
+// HTTP access gate until the app's own API authorization has been audited.
+// Cloudflare and other established deployments retain their existing behavior.
+function isSecondaryDeployment() {
+  return !IS_CLOUDFLARE_WORKER && (
+    getRuntimeEnvVar('SECONDARY_DEPLOYMENT') === '1' ||
+    Boolean(getRuntimeEnvVar('RAILWAY_ENVIRONMENT_ID'))
+  );
+}
+
+app.use((req, res, next) => {
+  if (!isSecondaryDeployment()) return next();
+  // A health endpoint is safe for the provider's liveness checks.
+  if (req.method === 'GET' && req.path === '/api/health') return next();
+  const secret = getRuntimeEnvVar('SECONDARY_ACCESS_TOKEN');
+  if (!secret) return res.status(503).send('Accès secondaire non configuré.');
+  const authorization = req.get('Authorization') || '';
+  let supplied = '';
+  if (authorization.startsWith('Basic ')) {
+    try { supplied = Buffer.from(authorization.slice(6), 'base64').toString('utf8'); }
+    catch (err) {}
+  }
+  const expected = Buffer.from('ecole:' + secret);
+  const actual = Buffer.from(supplied);
+  if (actual.length === expected.length && crypto.timingSafeEqual(actual, expected)) return next();
+  res.set('WWW-Authenticate', 'Basic realm="Plateforme scolaire - secondaire", charset="UTF-8"');
+  return res.status(401).send('Accès réservé.');
+});
+
 function getRuntimeMongoUrl() {
   return (
     getRuntimeEnvVar('MONGO_URL') ||
@@ -1637,8 +1666,6 @@ async function clearAllStoredLessonPlans(db) {
   }
 }
 
-let hasCleanedInitialPlans = false;
-
 async function sanitizeDatabaseClassesAndSections(db) {
   if (!db) return;
   try {
@@ -1924,56 +1951,50 @@ async function connectToDatabase() {
     return await connectAttempt;
   }
 
-  // Mode Node.js classique (AI Studio / Railway / Vercel) : pool persistant réutilisé
-  if (cachedDb && !(cachedDb instanceof InMemoryDb) && hasCleanedInitialPlans) return cachedDb;
-  if (cachedDb && !hasValidUrl && hasCleanedInitialPlans) return cachedDb;
+  // Node.js servers reuse one MongoClient pool. Connecting is deliberately
+  // read-only: never clear lesson plans or run a data migration on startup.
+  const strictMongo = isSecondaryDeployment() || getRuntimeEnvVar('REQUIRE_MONGODB') === '1';
+  if (cachedDb && !(cachedDb instanceof InMemoryDb)) return cachedDb;
+  if (cachedDb && !hasValidUrl && !strictMongo) return cachedDb;
   if (dbInitPromise) return dbInitPromise;
 
   dbInitPromise = (async () => {
     if (!hasValidUrl) {
       lastMongoErrorCode = 'missing_env';
       lastMongoConnected = false;
-      const db = cachedDb || new InMemoryDb();
-      if (!hasCleanedInitialPlans) {
-        hasCleanedInitialPlans = true;
-        await clearAllStoredLessonPlans(db);
-        await sanitizeDatabaseClassesAndSections(db);
-      }
-      cachedDb = db;
+      if (strictMongo) throw new Error('MONGO_URL manquante : aucune base temporaire ne sera utilisée.');
+      cachedDb = cachedDb || new InMemoryDb();
       return cachedDb;
     }
+
+    const client = new MongoClient(mongoUrl, {
+      connectTimeoutMS: 8000,
+      serverSelectionTimeoutMS: 8000,
+      maxPoolSize: isSecondaryDeployment() ? 5 : 20,
+      minPoolSize: 0,
+      maxIdleTimeMS: 60000,
+      compressors: ['zlib']
+    });
     try {
-      const client = new MongoClient(mongoUrl, {
-        connectTimeoutMS: 5000,
-        serverSelectionTimeoutMS: 5000,
-        maxPoolSize: 20,
-        minPoolSize: 2,
-        maxIdleTimeMS: 60000,
-        compressors: ['zlib']
-      });
       await client.connect();
       const db = client.db();
       lastMongoErrorCode = null;
       lastMongoConnected = true;
-      ensureDatabaseIndexes(db);
-      if (!hasCleanedInitialPlans) {
-        hasCleanedInitialPlans = true;
-        await clearAllStoredLessonPlans(db);
-        await sanitizeDatabaseClassesAndSections(db);
-      }
+      // The secondary instance shares Atlas with the primary host. Do not
+      // automatically create indexes or modify its existing documents.
+      if (!isSecondaryDeployment()) ensureDatabaseIndexes(db);
       cachedDb = db;
       return db;
     } catch (err) {
+      await client.close().catch(() => {});
       lastMongoErrorCode = classifyMongoError(err);
       lastMongoConnected = false;
-      console.warn('⚠️ Connexion MongoDB impossible, bascule temporaire mémoire:', err && err.message ? err.message : err);
-      const db = cachedDb || new InMemoryDb();
-      if (!hasCleanedInitialPlans) {
-        hasCleanedInitialPlans = true;
-        await clearAllStoredLessonPlans(db);
-        await sanitizeDatabaseClassesAndSections(db);
+      if (strictMongo) {
+        cachedDb = null;
+        throw new Error(`Connexion MongoDB impossible (${lastMongoErrorCode}). Base temporaire désactivée.`);
       }
-      cachedDb = db;
+      console.warn('Connexion MongoDB impossible, mémoire temporaire:', lastMongoErrorCode);
+      cachedDb = cachedDb || new InMemoryDb();
       return cachedDb;
     }
   })();
@@ -2477,13 +2498,14 @@ app.get('/api/health', async (req, res) => {
     }
   }
 
-  res.status(200).json({ 
-    status: 'ok', 
+  const strictCheckFailed = isSecondaryDeployment() && req.query.checkDb === '1' && !mongoConnected;
+  res.status(strictCheckFailed ? 503 : 200).json({
+    status: strictCheckFailed ? 'unavailable' : 'ok', 
     timestamp: new Date().toISOString(),
     runtime: IS_CLOUDFLARE_WORKER ? 'cloudflare-workers' : 'node',
     mongoConfigured,
     mongoConnected,
-    dbMode: mongoConnected ? 'mongodb' : 'memory',
+    dbMode: mongoConnected ? 'mongodb' : (isSecondaryDeployment() ? 'unavailable' : 'memory'),
     mongoError,
     geminiConfigured: !!(getRuntimeEnvVar('GEMINI_API_KEY') || getRuntimeEnvVar('API_KEY') || getRuntimeEnvVar('GEMINI_API_KEY_1')),
     groqConfigured: !!(getRuntimeEnvVar('GROQ_API_KEY') || getRuntimeEnvVar('GROQ_API_KEY_1'))
