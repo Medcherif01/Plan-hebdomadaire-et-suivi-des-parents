@@ -132,23 +132,80 @@ function isSecondaryDeployment() {
   );
 }
 
+// Railway access gate: browser-friendly login plus explicit Basic support.
+const SECONDARY_GATE_COOKIE = '__Host-school-access';
+const SECONDARY_GATE_TTL = 12 * 60 * 60 * 1000;
+function gateEqual(a, b) {
+  const aa = Buffer.from(String(a || ''));
+  const bb = Buffer.from(String(b || ''));
+  return aa.length === bb.length && crypto.timingSafeEqual(aa, bb);
+}
+function gateSign(payload, secret) {
+  return crypto.createHmac('sha256', secret).update('school-access:' + payload).digest('hex');
+}
+function gateSession(secret) {
+  const payload = String(Date.now() + SECONDARY_GATE_TTL) + '.' + crypto.randomBytes(16).toString('hex');
+  return payload + '.' + gateSign(payload, secret);
+}
+function gateAuthorized(req, secret) {
+  if (!secret) return false;
+  const authorization = req.get('Authorization') || '';
+  if (authorization.startsWith('Basic ')) {
+    try {
+      if (gateEqual(Buffer.from(authorization.slice(6), 'base64').toString('utf8'), 'ecole:' + secret)) return true;
+    } catch (_) {}
+  }
+  const raw = (req.get('Cookie') || '').split(';').map(x => x.trim())
+    .find(x => x.startsWith(SECONDARY_GATE_COOKIE + '='));
+  if (!raw) return false;
+  const session = raw.slice(SECONDARY_GATE_COOKIE.length + 1);
+  if (!/^\d{13}\.[a-f0-9]{32}\.[a-f0-9]{64}$/.test(session)) return false;
+  const [expiry, nonce, signature] = session.split('.');
+  const expires = Number(expiry);
+  return expires > Date.now() && expires <= Date.now() + SECONDARY_GATE_TTL &&
+    gateEqual(signature, gateSign(expiry + '.' + nonce, secret));
+}
+function gatePage(res, failed = false) {
+  res.set('Cache-Control', 'no-store');
+  res.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
+  res.set('Referrer-Policy', 'no-referrer');
+  res.set('X-Content-Type-Options', 'nosniff');
+  return res.status(failed ? 401 : 200).type('html').send(`<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Accès sécurisé — Plans hebdomadaires</title>
+<style>*{box-sizing:border-box}body{margin:0;background:#f0f4fb;color:#14233a;font:16px system-ui,sans-serif;display:grid;min-height:100vh;place-items:center;padding:24px}main{width:min(100%,430px);padding:36px;background:#fff;border:1px solid #dce4f0;border-radius:18px;box-shadow:0 12px 40px #18345d14}h1{font-size:25px;line-height:1.2;margin:0 0 12px}p{color:#53647a;line-height:1.5;margin:0 0 24px}label{display:block;font-weight:600;margin-bottom:8px}input,button{font:inherit;width:100%;padding:13px;border-radius:9px}input{border:1px solid #9daec2;margin-bottom:16px}button{border:0;background:#185fba;color:white;font-weight:700;cursor:pointer}button:focus-visible,input:focus-visible{outline:3px solid #75aceb;outline-offset:2px}.error{color:#b42318;background:#fff0ee;border-radius:8px;padding:10px;margin-bottom:16px}</style></head>
+<body><main><h1>Plans hebdomadaires</h1><p>Accès sécurisé à la plateforme scolaire.</p>
+<form method="post" action="/__access">
+${failed ? '<div class="error" role="alert">Mot de passe incorrect.</div>' : ''}
+<label for="password">Mot de passe d’accès</label>
+<input type="password" id="password" name="password" autocomplete="current-password" required maxlength="256">
+<button type="submit">Accéder à la plateforme</button></form></main></body></html>`);
+}
+app.post('/__access', express.urlencoded({ extended: false, limit: '2kb' }), (req, res, next) => {
+  if (!isSecondaryDeployment()) return next();
+  const secret = getRuntimeEnvVar('SECONDARY_ACCESS_TOKEN');
+  if (!secret) return res.status(503).send('Accès secondaire non configuré.');
+  if (req.get('Sec-Fetch-Site') === 'cross-site') return res.sendStatus(403);
+  if (!gateEqual(req.body && req.body.password, secret)) return gatePage(res, true);
+  res.set('Cache-Control', 'no-store');
+  res.cookie(SECONDARY_GATE_COOKIE, gateSession(secret), {
+    httpOnly: true, secure: true, sameSite: 'strict', path: '/', maxAge: SECONDARY_GATE_TTL
+  });
+  return res.redirect(303, '/');
+});
 app.use((req, res, next) => {
   if (!isSecondaryDeployment()) return next();
-  // A health endpoint is safe for the provider's liveness checks.
   if (req.method === 'GET' && req.path === '/api/health') return next();
   const secret = getRuntimeEnvVar('SECONDARY_ACCESS_TOKEN');
   if (!secret) return res.status(503).send('Accès secondaire non configuré.');
-  const authorization = req.get('Authorization') || '';
-  let supplied = '';
-  if (authorization.startsWith('Basic ')) {
-    try { supplied = Buffer.from(authorization.slice(6), 'base64').toString('utf8'); }
-    catch (err) {}
+  res.set('Cache-Control', 'private, no-store');
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && req.get('Sec-Fetch-Site') === 'cross-site') return res.sendStatus(403);
+  if (gateAuthorized(req, secret)) {
+    if (req.path === '/__access') return res.redirect(303, '/');
+    return next();
   }
-  const expected = Buffer.from('ecole:' + secret);
-  const actual = Buffer.from(supplied);
-  if (actual.length === expected.length && crypto.timingSafeEqual(actual, expected)) return next();
-  res.set('WWW-Authenticate', 'Basic realm="Plateforme scolaire - secondaire", charset="UTF-8"');
-  return res.status(401).send('Accès réservé.');
+  if (req.method === 'GET' && (req.path === '/' || req.path === '/__access' || req.path === '/index.html')) return gatePage(res);
+  return res.status(401).json({message: 'Accès réservé. Ouvrez la page d’accueil pour vous connecter.'});
 });
 
 function getRuntimeMongoUrl() {
