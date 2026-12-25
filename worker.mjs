@@ -15,7 +15,13 @@ function ensureExpressServerStarted() {
   }
 }
 
-function syncEnvToProcess(env) {
+function syncEnvToProcess(env, ctx) {
+  if (env) {
+    globalThis.__CF_ENV__ = env;
+  }
+  if (ctx && typeof ctx.waitUntil === 'function') {
+    globalThis.__CF_CTX__ = ctx;
+  }
   if (!env || typeof process === 'undefined' || !process.env) return;
   for (const [key, value] of Object.entries(env)) {
     if (typeof value === 'string' && value.length > 0 && process.env[key] !== value) {
@@ -36,7 +42,7 @@ function invokeNodeHandler(request, env, ctx) {
 
 export default {
   async fetch(request, env, ctx) {
-    syncEnvToProcess(env);
+    syncEnvToProcess(env, ctx);
     const url = new URL(request.url);
     const pathname = url.pathname;
 
@@ -82,7 +88,7 @@ export default {
 
   // Déclencheur Cron hebdomadaire (remplace le cron Vercel : lundi à 08h00 UTC)
   async scheduled(controller, env, ctx) {
-    syncEnvToProcess(env);
+    syncEnvToProcess(env, ctx);
     const baseUrl = (env && env.APP_URL) || 'https://plan-hebdomadaire2026-2027-et-suivi-des-parents.cherifmed2010.workers.dev';
     const headers = { 'Content-Type': 'application/json' };
     const cronSecret = (env && (env.CRON_SECRET || env.CRON_API_KEY)) || '';

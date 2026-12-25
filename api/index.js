@@ -100,6 +100,101 @@ const formatTextForWord = (text, options = {}) => {
 const app = express();
 app.use(cors());
 
+let cfMongoAls = null;
+if (IS_CLOUDFLARE_WORKER) {
+  try {
+    const { AsyncLocalStorage } = require('async_hooks');
+    cfMongoAls = new AsyncLocalStorage();
+  } catch (e) {
+    cfMongoAls = null;
+  }
+}
+
+let _lastRuntimeVapidKey = '';
+function getRuntimeEnvVar(name) {
+  if (typeof process !== 'undefined' && process && process.env && typeof process.env[name] === 'string' && process.env[name].trim()) {
+    return process.env[name].trim();
+  }
+  const cfEnv = globalThis.__CF_ENV__;
+  if (cfEnv && typeof cfEnv[name] === 'string' && cfEnv[name].trim()) {
+    return cfEnv[name].trim();
+  }
+  return '';
+}
+
+function getRuntimeMongoUrl() {
+  return (
+    getRuntimeEnvVar('MONGO_URL') ||
+    getRuntimeEnvVar('MONGODB_URI') ||
+    getRuntimeEnvVar('MONGO_URI') ||
+    (typeof MONGO_URL === 'string' ? MONGO_URL.trim() : '')
+  );
+}
+
+function isValidMongoUrl(url) {
+  return Boolean(url && (url.startsWith('mongodb://') || url.startsWith('mongodb+srv://')));
+}
+
+function classifyMongoError(err) {
+  const code = err && (err.code || err.codeName);
+  const msg = String((err && err.message) || err || '').toLowerCase();
+  if (code === 18 || code === 8000 || msg.includes('authentication failed') || msg.includes('bad auth')) return 'auth_failed';
+  if (msg.includes('querysrv') || msg.includes('enotfound') || msg.includes('eai_again') || msg.includes('dns')) return 'dns_error';
+  if (msg.includes('timed out') || msg.includes('timeout') || msg.includes('server selection')) return 'timeout';
+  if (msg.includes('tls') || msg.includes('ssl') || msg.includes('certificate')) return 'tls_error';
+  if (msg.includes('econnrefused') || msg.includes('econnreset') || msg.includes('network') || msg.includes('socket')) return 'network_error';
+  return 'connect_error';
+}
+
+function ensureRuntimeVapidConfigured() {
+  if (!IS_CLOUDFLARE_WORKER) return;
+  const pub = getRuntimeEnvVar('VAPID_PUBLIC_KEY');
+  const priv = getRuntimeEnvVar('VAPID_PRIVATE_KEY');
+  if (!pub || !priv) return;
+  const fp = `${pub.slice(0, 12)}:${priv.length}`;
+  if (fp === _lastRuntimeVapidKey) return;
+  const rawSub = getRuntimeEnvVar('VAPID_SUBJECT');
+  const sub = (rawSub.startsWith('mailto:') || rawSub.startsWith('https://')) ? rawSub : DEFAULT_VAPID_SUBJECT;
+  try {
+    webpush.setVapidDetails(sub, pub, priv);
+    _lastRuntimeVapidKey = fp;
+  } catch (e) {}
+}
+
+if (IS_CLOUDFLARE_WORKER) {
+  app.use((req, res, next) => {
+    ensureRuntimeVapidConfigured();
+    if (!cfMongoAls) return next();
+    const reqCtx = { client: null, db: null, connectPromise: null, closed: false };
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      reqCtx.closed = true;
+      const closeClient = async () => {
+        try {
+          if (reqCtx.connectPromise) {
+            await reqCtx.connectPromise.catch(() => {});
+          }
+          if (reqCtx.client && typeof reqCtx.client.close === 'function') {
+            await reqCtx.client.close();
+          }
+        } catch (e) {}
+      };
+      const task = closeClient();
+      const cfCtx = globalThis.__CF_CTX__;
+      if (cfCtx && typeof cfCtx.waitUntil === 'function') {
+        try {
+          cfCtx.waitUntil(task);
+        } catch (e) {}
+      }
+    };
+    res.once('finish', cleanup);
+    res.once('close', cleanup);
+    return cfMongoAls.run(reqCtx, () => next());
+  });
+}
+
 // Compression Brotli + GZIP haute performance (cache mémoire statique + async JSON)
 const staticCompressedCache = new Map();
 const STATIC_STAT_TTL_MS = 30000;
@@ -1700,9 +1795,11 @@ async function sanitizeDatabaseClassesAndSections(db) {
 
 let dbInitPromise = null;
 let hasEnsuredDbIndexes = false;
+let lastMongoErrorCode = null;
+let lastMongoConnected = false;
 
 async function ensureDatabaseIndexes(db) {
-  if (!db || hasEnsuredDbIndexes || db instanceof InMemoryDb) return;
+  if (!db || hasEnsuredDbIndexes || db instanceof InMemoryDb || IS_CLOUDFLARE_WORKER) return;
   hasEnsuredDbIndexes = true;
   const indexSpecs = [
     ['plans', { section: 1, week: 1 }],
@@ -1735,62 +1832,113 @@ async function ensureDatabaseIndexes(db) {
 }
 
 async function connectToDatabase() {
-  if (cachedDb && hasCleanedInitialPlans) return cachedDb;
+  const mongoUrl = getRuntimeMongoUrl();
+  const hasValidUrl = isValidMongoUrl(mongoUrl);
+
+  // Sur Cloudflare Workers, chaque requête HTTP utilise son propre MongoClient (fermé en finish/close via waitUntil)
+  // afin d'éviter l'erreur "Cannot perform I/O on behalf of a different request".
+  if (IS_CLOUDFLARE_WORKER) {
+    if (!hasValidUrl) {
+      lastMongoErrorCode = 'missing_env';
+      lastMongoConnected = false;
+      if (!cachedDb) cachedDb = new InMemoryDb();
+      return cachedDb;
+    }
+
+    const reqCtx = cfMongoAls ? cfMongoAls.getStore() : null;
+    if (reqCtx && reqCtx.db) return reqCtx.db;
+    if (reqCtx && reqCtx.connectPromise) return reqCtx.connectPromise;
+
+    const connectAttempt = (async () => {
+      const client = new MongoClient(mongoUrl, {
+        connectTimeoutMS: 8000,
+        serverSelectionTimeoutMS: 8000,
+        socketTimeoutMS: 15000,
+        maxPoolSize: 2,
+        minPoolSize: 0
+      });
+      try {
+        await client.connect();
+        const db = client.db();
+        lastMongoErrorCode = null;
+        lastMongoConnected = true;
+        if (reqCtx) {
+          if (reqCtx.closed) {
+            client.close().catch(() => {});
+          } else {
+            reqCtx.client = client;
+            reqCtx.db = db;
+          }
+        }
+        return db;
+      } catch (err) {
+        client.close().catch(() => {});
+        lastMongoErrorCode = classifyMongoError(err);
+        lastMongoConnected = false;
+        console.error('❌ Connexion MongoDB impossible sur Cloudflare Workers:', lastMongoErrorCode, err && err.message ? err.message : err);
+        throw new Error(`Connexion MongoDB impossible (${lastMongoErrorCode}). Vérifiez MONGO_URL dans Variables and Secrets et l'accès réseau MongoDB Atlas (0.0.0.0/0).`);
+      }
+    })();
+
+    if (reqCtx) {
+      reqCtx.connectPromise = connectAttempt;
+      try {
+        return await connectAttempt;
+      } finally {
+        reqCtx.connectPromise = null;
+      }
+    }
+    return await connectAttempt;
+  }
+
+  // Mode Node.js classique (AI Studio / Railway / Vercel) : pool persistant réutilisé
+  if (cachedDb && !(cachedDb instanceof InMemoryDb) && hasCleanedInitialPlans) return cachedDb;
+  if (cachedDb && !hasValidUrl && hasCleanedInitialPlans) return cachedDb;
   if (dbInitPromise) return dbInitPromise;
 
   dbInitPromise = (async () => {
-    const mongoUrl = (process.env.MONGO_URL || MONGO_URL || '').trim();
-    if (!mongoUrl || (!mongoUrl.startsWith('mongodb://') && !mongoUrl.startsWith('mongodb+srv://'))) {
+    if (!hasValidUrl) {
+      lastMongoErrorCode = 'missing_env';
+      lastMongoConnected = false;
       const db = cachedDb || new InMemoryDb();
       if (!hasCleanedInitialPlans) {
         hasCleanedInitialPlans = true;
-        if (!IS_CLOUDFLARE_WORKER) {
-          await clearAllStoredLessonPlans(db);
-          await sanitizeDatabaseClassesAndSections(db);
-        }
+        await clearAllStoredLessonPlans(db);
+        await sanitizeDatabaseClassesAndSections(db);
       }
       cachedDb = db;
       return cachedDb;
     }
     try {
-      const mongoOptions = IS_CLOUDFLARE_WORKER
-        ? {
-            connectTimeoutMS: 6000,
-            serverSelectionTimeoutMS: 6000,
-            maxPoolSize: 5,
-            minPoolSize: 0,
-            maxIdleTimeMS: 30000
-          }
-        : {
-            connectTimeoutMS: 5000,
-            serverSelectionTimeoutMS: 5000,
-            maxPoolSize: 20,
-            minPoolSize: 2,
-            maxIdleTimeMS: 60000,
-            compressors: ['zlib']
-          };
-      const client = new MongoClient(mongoUrl, mongoOptions);
+      const client = new MongoClient(mongoUrl, {
+        connectTimeoutMS: 5000,
+        serverSelectionTimeoutMS: 5000,
+        maxPoolSize: 20,
+        minPoolSize: 2,
+        maxIdleTimeMS: 60000,
+        compressors: ['zlib']
+      });
       await client.connect();
       const db = client.db();
+      lastMongoErrorCode = null;
+      lastMongoConnected = true;
       ensureDatabaseIndexes(db);
       if (!hasCleanedInitialPlans) {
         hasCleanedInitialPlans = true;
-        if (!IS_CLOUDFLARE_WORKER) {
-          await clearAllStoredLessonPlans(db);
-          await sanitizeDatabaseClassesAndSections(db);
-        }
+        await clearAllStoredLessonPlans(db);
+        await sanitizeDatabaseClassesAndSections(db);
       }
       cachedDb = db;
       return db;
     } catch (err) {
+      lastMongoErrorCode = classifyMongoError(err);
+      lastMongoConnected = false;
       console.warn('⚠️ Connexion MongoDB impossible, bascule temporaire mémoire:', err && err.message ? err.message : err);
       const db = cachedDb || new InMemoryDb();
       if (!hasCleanedInitialPlans) {
         hasCleanedInitialPlans = true;
-        if (!IS_CLOUDFLARE_WORKER) {
-          await clearAllStoredLessonPlans(db);
-          await sanitizeDatabaseClassesAndSections(db);
-        }
+        await clearAllStoredLessonPlans(db);
+        await sanitizeDatabaseClassesAndSections(db);
       }
       cachedDb = db;
       return cachedDb;
@@ -2270,12 +2418,33 @@ app.get('/api/send-reminders', async (req, res) => {
 // ------------------------- Auth & CRUD simples -------------------------
 
 // Health check endpoint
-app.get('/api/health', (req, res) => {
+app.get('/api/health', async (req, res) => {
+  const mongoUrl = getRuntimeMongoUrl();
+  const mongoConfigured = isValidMongoUrl(mongoUrl);
+  let mongoConnected = mongoConfigured ? lastMongoConnected : false;
+  let mongoError = mongoConfigured ? lastMongoErrorCode : 'missing_env';
+
+  if (req.query.checkDb === '1' && mongoConfigured) {
+    try {
+      const db = await connectToDatabase();
+      mongoConnected = !(db instanceof InMemoryDb);
+      if (mongoConnected) mongoError = null;
+    } catch (e) {
+      mongoConnected = false;
+      mongoError = lastMongoErrorCode || 'connect_error';
+    }
+  }
+
   res.status(200).json({ 
     status: 'ok', 
     timestamp: new Date().toISOString(),
-    mongoConfigured: !!(process.env.MONGO_URL && (process.env.MONGO_URL.startsWith('mongodb://') || process.env.MONGO_URL.startsWith('mongodb+srv://'))),
-    geminiConfigured: !!(process.env.GEMINI_API_KEY || process.env.API_KEY || process.env.GEMINI_API_KEY_1)
+    runtime: IS_CLOUDFLARE_WORKER ? 'cloudflare-workers' : 'node',
+    mongoConfigured,
+    mongoConnected,
+    dbMode: mongoConnected ? 'mongodb' : 'memory',
+    mongoError,
+    geminiConfigured: !!(getRuntimeEnvVar('GEMINI_API_KEY') || getRuntimeEnvVar('API_KEY') || getRuntimeEnvVar('GEMINI_API_KEY_1')),
+    groqConfigured: !!(getRuntimeEnvVar('GROQ_API_KEY') || getRuntimeEnvVar('GROQ_API_KEY_1'))
   });
 });
 
