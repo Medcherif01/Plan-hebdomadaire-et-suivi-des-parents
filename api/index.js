@@ -165,7 +165,11 @@ if (IS_CLOUDFLARE_WORKER) {
   app.use((req, res, next) => {
     ensureRuntimeVapidConfigured();
     if (!cfMongoAls) return next();
-    const reqCtx = { client: null, db: null, connectPromise: null, closed: false };
+    const reqId = typeof req.headers['x-cf-req-id'] === 'string' ? req.headers['x-cf-req-id'] : '';
+    const ctxMap = globalThis.__CF_CTX_MAP__;
+    const reqCfCtx = (reqId && ctxMap && ctxMap.get(reqId)) || globalThis.__CF_CTX__ || null;
+    if (reqId && ctxMap) ctxMap.delete(reqId);
+    const reqCtx = { client: null, db: null, connectPromise: null, closed: false, cfCtx: reqCfCtx };
     let cleaned = false;
     const cleanup = () => {
       if (cleaned) return;
@@ -182,7 +186,7 @@ if (IS_CLOUDFLARE_WORKER) {
         } catch (e) {}
       };
       const task = closeClient();
-      const cfCtx = globalThis.__CF_CTX__;
+      const cfCtx = reqCtx.cfCtx || globalThis.__CF_CTX__;
       if (cfCtx && typeof cfCtx.waitUntil === 'function') {
         try {
           cfCtx.waitUntil(task);
@@ -1866,35 +1870,47 @@ async function connectToDatabase() {
     if (reqCtx && reqCtx.connectPromise) return reqCtx.connectPromise;
 
     const connectAttempt = (async () => {
-      const client = new MongoClient(mongoUrl, {
-        connectTimeoutMS: 8000,
-        serverSelectionTimeoutMS: 8000,
-        socketTimeoutMS: 15000,
-        maxPoolSize: 1,
-        maxConnecting: 1,
-        minPoolSize: 0
-      });
-      try {
-        await client.connect();
-        const db = client.db();
-        lastMongoErrorCode = null;
-        lastMongoConnected = true;
-        if (reqCtx) {
-          if (reqCtx.closed) {
-            client.close().catch(() => {});
-          } else {
-            reqCtx.client = client;
-            reqCtx.db = db;
+      const transientErrors = new Set(['timeout', 'network_error', 'connect_error']);
+      let lastErr = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const client = new MongoClient(mongoUrl, {
+          connectTimeoutMS: 8000,
+          serverSelectionTimeoutMS: 8000,
+          socketTimeoutMS: 15000,
+          maxPoolSize: 1,
+          maxConnecting: 1,
+          minPoolSize: 0,
+          serverMonitoringMode: 'poll',
+          heartbeatFrequencyMS: 60000
+        });
+        try {
+          await client.connect();
+          const db = client.db();
+          lastMongoErrorCode = null;
+          lastMongoConnected = true;
+          if (reqCtx) {
+            if (reqCtx.closed) {
+              client.close().catch(() => {});
+            } else {
+              reqCtx.client = client;
+              reqCtx.db = db;
+            }
           }
+          return db;
+        } catch (err) {
+          client.close().catch(() => {});
+          lastErr = err;
+          lastMongoErrorCode = classifyMongoError(err);
+          lastMongoConnected = false;
+          if (attempt === 0 && transientErrors.has(lastMongoErrorCode) && !(reqCtx && reqCtx.closed)) {
+            await new Promise(resolve => setTimeout(resolve, 250));
+            continue;
+          }
+          break;
         }
-        return db;
-      } catch (err) {
-        client.close().catch(() => {});
-        lastMongoErrorCode = classifyMongoError(err);
-        lastMongoConnected = false;
-        console.error('❌ Connexion MongoDB impossible sur Cloudflare Workers:', lastMongoErrorCode, err && err.message ? err.message : err);
-        throw new Error(`Connexion MongoDB impossible (${lastMongoErrorCode}). Vérifiez MONGO_URL dans Variables and Secrets et l'accès réseau MongoDB Atlas (0.0.0.0/0).`);
       }
+      console.error('❌ Connexion MongoDB impossible sur Cloudflare Workers:', lastMongoErrorCode, lastErr && lastErr.message ? lastErr.message : lastErr);
+      throw new Error(`Connexion MongoDB impossible (${lastMongoErrorCode}). Vérifiez MONGO_URL dans Variables and Secrets et l'accès réseau MongoDB Atlas (0.0.0.0/0).`);
     })();
 
     if (reqCtx) {

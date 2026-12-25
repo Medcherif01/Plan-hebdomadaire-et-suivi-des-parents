@@ -40,6 +40,31 @@ function invokeNodeHandler(request, env, ctx) {
   return nodeHandler.fetch(request, env, ctx);
 }
 
+let _cfReqCounter = 0;
+
+function getCtxMap() {
+  if (!globalThis.__CF_CTX_MAP__) {
+    globalThis.__CF_CTX_MAP__ = new Map();
+  }
+  return globalThis.__CF_CTX_MAP__;
+}
+
+function attachRequestCtx(request, ctx) {
+  if (!ctx || typeof ctx.waitUntil !== 'function') return { request, reqId: null };
+  const reqId = `${Date.now().toString(36)}-${(++_cfReqCounter).toString(36)}`;
+  const ctxMap = getCtxMap();
+  ctxMap.set(reqId, ctx);
+  const headers = new Headers(request.headers);
+  headers.set('x-cf-req-id', reqId);
+  return { request: new Request(request, { headers }), reqId };
+}
+
+function releaseRequestCtx(reqId) {
+  if (reqId && globalThis.__CF_CTX_MAP__) {
+    globalThis.__CF_CTX_MAP__.delete(reqId);
+  }
+}
+
 export default {
   async fetch(request, env, ctx) {
     syncEnvToProcess(env, ctx);
@@ -48,8 +73,9 @@ export default {
 
     // Toutes les routes API et diagnostic passent par le serveur Express
     if (pathname.startsWith('/api/') || pathname === '/api') {
+      const { request: scopedReq, reqId } = attachRequestCtx(request, ctx);
       try {
-        return await invokeNodeHandler(request, env, ctx);
+        return await invokeNodeHandler(scopedReq, env, ctx);
       } catch (err) {
         console.error('[Cloudflare Worker API error]:', err && err.stack ? err.stack : err);
         return new Response(
@@ -66,6 +92,8 @@ export default {
             }
           }
         );
+      } finally {
+        releaseRequestCtx(reqId);
       }
     }
 
