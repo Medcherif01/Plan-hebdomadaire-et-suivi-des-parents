@@ -10531,6 +10531,31 @@ async function readPlanDocuments(db, query, omittedFields = []) {
   return cursor.toArray();
 }
 
+// Les listes de matières/enseignants n'ont besoin que des combinaisons distinctes.
+async function readPlanAssignmentDocuments(db, query) {
+  const plans = db.collection('plans');
+  if (!(db instanceof InMemoryDb) && typeof plans.aggregate === 'function') {
+    const grouped = await plans.aggregate([
+      { $match: query },
+      { $unwind: { path: '$data', includeArrayIndex: 'rowIndex' } },
+      { $sort: { week: -1, rowIndex: 1 } },
+      { $group: {
+        _id: { classe: '$data.Classe', matiere: '$data.Matière', enseignant: '$data.Enseignant' },
+        week: { $first: '$week' }, rowIndex: { $first: '$rowIndex' }
+      } },
+      { $sort: { week: -1, rowIndex: 1 } }
+    ]).toArray();
+    if (grouped.every(r => r._id && ['classe', 'matiere', 'enseignant'].every(k => typeof r._id[k] === 'string'))) {
+      return grouped.map(r => ({
+        week: r.week,
+        data: [{ Classe: r._id.classe, 'Matière': r._id.matiere, Enseignant: r._id.enseignant }]
+      }));
+    }
+  }
+  // Compatibilité avec les plans anciens contenant des entêtes non canoniques.
+  return readPlanDocuments(db, query, ['Leçon', 'Devoirs', 'Travaux de classe', 'Support', 'Objectifs', '_originalCopy']);
+}
+
 async function readPlanClassCounts(db, section) {
   const counts = new Map();
   const add = (raw, count) => {
@@ -15408,9 +15433,9 @@ async function extractClassSubjectsAndTeachersFromPlan(db, section, targetClasse
     return !s || s === '—' || s === '-' || s === '–';
   };
 
-  const plans = await readPlanDocuments(db, {
+  const plans = await readPlanAssignmentDocuments(db, {
     $or: [{ section: section }, { _id: new RegExp(`^${section}_`) }, { _id: section }]
-  }, ['Leçon', 'Devoirs', 'Travaux de classe', 'Support', 'Objectifs', '_originalCopy']);
+  });
 
   // Trier par semaine décroissante pour avoir les enseignants les plus récents en priorité
   plans.sort((a, b) => (Number(b.week) || 0) - (Number(a.week) || 0));
@@ -15518,9 +15543,9 @@ app.get('/api/teacher-assignments', async (req, res) => {
       : ['Français', 'Mathématiques', 'Anglais', 'Arabe', 'Éducation Islamique', 'Éveil Scientifique', 'Arts Plastiques', 'Sport'];
 
     // Extraire les classes et matières réellement présentes dans le plan hebdomadaire de la section
-    const plans = await readPlanDocuments(db, {
+    const plans = await readPlanAssignmentDocuments(db, {
       $or: [{ section: section }, { _id: new RegExp(`^${section}_`) }, { _id: section }]
-    }, ['Leçon', 'Devoirs', 'Travaux de classe', 'Support', 'Objectifs', '_originalCopy']);
+    });
 
     const isPlaceholderMat = (m) => {
       const s = String(m || '').trim();
