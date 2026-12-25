@@ -4,6 +4,38 @@ Application de gestion des plans hebdomadaires avec génération automatique de 
 
 ## 🚀 Déploiement
 
+### Déploiement Cloudflare Workers (production)
+
+Ce dépôt contient déjà `wrangler.jsonc` et le point d'entrée `worker.mjs`.
+Le Worker configuré se nomme `plan-hebdomadaire2026-2027-et-suivi-des-parents`.
+
+**Si l'ajout de MONGO_URL dans le tableau de bord Cloudflare affiche « Try again »**, utiliser Wrangler depuis le dossier du projet (Node.js 22+ et npm) :
+
+```bash
+npm ci
+npx wrangler login
+npx wrangler whoami
+npm run cloudflare:secret:mongo
+```
+
+Vérifier que `whoami` affiche le compte Cloudflare auquel appartient le Worker. À l'invite de Wrangler, coller l'URI MongoDB Atlas complète **et renouvelée**, sans guillemets. L'entrée du secret ne doit pas être publiée dans Git ou les journaux. Cette commande crée une version du Worker avec le secret et la déploie immédiatement.
+
+Vérifier ensuite la présence du secret et la connexion (lecture seule) :
+
+```bash
+npm run cloudflare:secrets:list
+npm run cloudflare:check-db
+```
+
+Le diagnostic distingue une variable absente/invalide d'un problème d'authentification, de DNS, de TLS ou de réseau MongoDB. On peut aussi consulter `/api/health?checkDb=1` sur le Worker : `mongoConfigured: true` et `mongoConnected: true` doivent tous deux apparaître. Le code ne doit pas être considéré comme connecté si le diagnostic signale le mode mémoire.
+
+Les autres secrets d'API se configurent de la même manière, par exemple `npx wrangler secret put GEMINI_API_KEY --config wrangler.jsonc`. Les valeurs réelles ne doivent **jamais** être mises dans `wrangler.jsonc`, `.dev.vars.example`, le fichier README ou un commit Git. Le dépôt étant public, renouveler immédiatement tout secret déjà publié.
+
+Pour un test local, copier `.dev.vars.example` vers `.dev.vars` et remplacer les valeurs fictives. Ce fichier n'est pas destiné à la production.
+Avant de déployer le code, lancer `npm run test:cloudflare`.
+
+Documentation officielle : https://developers.cloudflare.com/workers/configuration/secrets/
+
 ### Variables d'environnement Vercel
 
 Pour activer la génération de plans de leçon par IA, configurez les variables d'environnement suivantes sur Vercel :

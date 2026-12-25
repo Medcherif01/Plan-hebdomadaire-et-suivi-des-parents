@@ -1,0 +1,9 @@
+# Copier en .dev.vars pour les tests locaux uniquement. Ne pas committer le fichier rempli.
+MONGO_URL="mongodb+srv://UTILISATEUR:MOT_DE_PASSE@CLUSTER.mongodb.net/NOM_BASE"
+# GEMINI_API_KEY=""
+# GROQ_API_KEY=""
+# VAPID_PUBLIC_KEY=""
+# VAPID_PRIVATE_KEY=""
+# WORD_TEMPLATE_URL=""
+# LESSON_TEMPLATE_URL=""
+# CRON_SECRET=""

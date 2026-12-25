@@ -5,3 +5,9 @@ VOTRE_CLE_API_SECOURS.txt
 .wrangler/
 .dev.vars*
 !.dev.vars.example
+
+# Fichiers de secrets locaux / production : jamais de valeurs réelles dans Git
+.env.*
+!.env.example
+secrets.json
+secrets.*.json
