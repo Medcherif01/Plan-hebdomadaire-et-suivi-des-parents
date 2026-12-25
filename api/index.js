@@ -5540,12 +5540,12 @@ app.get('/api/teacher-homeworks', async (req, res) => {
 
     // Exécuter toutes les requêtes en parallèle pour un chargement ultra-rapide
     const [allPlanDocs, subTeacherDocs, weeksConfigDoc, photosDocs, allUsers, allEvaluations] = await Promise.all([
-      db.collection('plans').find(planQuery).toArray(),
+      readPlanDocuments(db, planQuery, ['Support', 'Objectifs', '_originalCopy']),
       db.collection('class_subject_teachers').find(isAllSections ? {} : { section: cleanSectionReq }).toArray(),
       db.collection('school_weeks_config').find({}).toArray(),
       db.collection('teachers_photos').find({}).toArray(),
       db.collection('users').find({}).toArray().catch(() => []),
-      db.collection('evaluations').find(evalQuery).toArray()
+      db.collection('evaluations').find(evalQuery, { projection: { class: 1, date: 1, subject: 1 } }).toArray()
     ]);
 
     const weeksMap = {};
@@ -5866,11 +5866,11 @@ async function computePendingEvaluationsSummary(db, { teacher = '', tableTeacher
   const evalQuery = isAllSections ? {} : { section: effectiveSectionReq };
 
   const [allPlanDocs, subTeacherDocs, weeksConfigDoc, allUsers, allEvaluations] = await Promise.all([
-    db.collection('plans').find(planQuery).toArray(),
+    readPlanDocuments(db, planQuery, ['Leçon', 'Travaux de classe', 'Support', 'Objectifs', '_originalCopy']),
     db.collection('class_subject_teachers').find(isAllSections ? {} : { section: effectiveSectionReq }).toArray(),
     db.collection('school_weeks_config').find({}).toArray(),
     db.collection('users').find({}).toArray().catch(() => []),
-    db.collection('evaluations').find(evalQuery).toArray()
+    db.collection('evaluations').find(evalQuery, { projection: { class: 1, date: 1, subject: 1 } }).toArray()
   ]);
 
   const weeksMap = {};
@@ -10519,31 +10519,62 @@ function detectClassDuplicateTarget(className, allExistingClasses) {
   return null;
 }
 
+// Lectures ciblées : éviter les réponses BSON de plusieurs Mo sur les sockets Workers.
+async function readPlanDocuments(db, query, omittedFields = []) {
+  const projection = {};
+  for (const field of omittedFields) {
+    projection['data.' + field] = 0;
+    projection['rowsData.' + field] = 0;
+  }
+  const cursor = db.collection('plans').find(query, omittedFields.length ? { projection } : {});
+  if (IS_CLOUDFLARE_WORKER && typeof cursor.batchSize === 'function') cursor.batchSize(2);
+  return cursor.toArray();
+}
+
+async function readPlanClassCounts(db, section) {
+  const counts = new Map();
+  const add = (raw, count) => {
+    const c = cleanClassNameServer(String(raw || '').trim());
+    if (!c || c === '—' || c === '-' || !isClassAllowedInSection(c, section)) return;
+    const key = c.toLowerCase();
+    const previous = counts.get(key);
+    if (previous) previous.count += count;
+    else counts.set(key, { name: c, count });
+  };
+  const plans = db.collection('plans');
+  if (!(db instanceof InMemoryDb) && typeof plans.aggregate === 'function') {
+    // La collection MongoDB utilise la clé canonique Classe. Ne transférer que les noms et compteurs.
+    const grouped = await plans.aggregate([
+      { $match: { section } },
+      { $unwind: '$data' },
+      { $group: { _id: '$data.Classe', count: { $sum: 1 } } }
+    ]).toArray();
+    if (grouped.every(g => typeof g._id === 'string' && g._id.trim())) {
+      grouped.forEach(g => add(g._id, g.count));
+      return Array.from(counts.values());
+    }
+    // Plans anciens avec clés non canoniques : préserver la résolution findKey existante.
+  }
+  const docs = await readPlanDocuments(db, { section },
+    ['Leçon', 'Devoirs', 'Travaux de classe', 'Support', 'Objectifs', '_originalCopy']);
+  docs.forEach(p => {
+    if (!Array.isArray(p.data)) return;
+    p.data.forEach(r => {
+      if (r && typeof r === 'object') add(r[findKey(r, 'Classe')] || r.Classe || r.classe, 1);
+    });
+  });
+  return Array.from(counts.values());
+}
+
 app.get('/api/all-classes', async (req, res) => {
   try {
     const section = req.query.section || 'garcons';
     const db = await connectToDatabase();
 
-    // 1. Extraire les classes réellement présentes dans le Tableau de Saisie (plans hebdomadaires de la section) en normalisant leurs noms
-    const planDocs = await db.collection('plans').find({ section }).toArray();
-    const planClassMap = new Map();
-    planDocs.forEach(p => {
-      if (Array.isArray(p.data)) {
-        p.data.forEach(r => {
-          if (!r || typeof r !== 'object') return;
-          const rawC = String(r[findKey(r, 'Classe')] || r.Classe || r.classe || '').trim();
-          const c = cleanClassNameServer(rawC);
-          if (c && c !== '—' && c !== '-' && isClassAllowedInSection(c, section)) {
-            if (!planClassMap.has(c.toLowerCase())) {
-              planClassMap.set(c.toLowerCase(), c);
-            }
-          }
-        });
-      }
-    });
-
-    if (planClassMap.size > 0) {
-      return res.status(200).json(Array.from(planClassMap.values()).sort());
+    // MongoDB ne renvoie que les classes et leurs compteurs, pas les plans complets.
+    const planClasses = await readPlanClassCounts(db, section);
+    if (planClasses.length > 0) {
+      return res.status(200).json(planClasses.map(c => c.name).sort());
     }
 
     // 2. Fallback vers class_schedules de la section
@@ -10582,29 +10613,9 @@ app.get('/api/admin/classes', async (req, res) => {
     const section = req.query.section || 'garcons';
     const db = await connectToDatabase();
 
-    // 1. Récupérer toutes les classes distinctes réellement présentes dans les plans hebdomadaires (Tableau de saisie) de cette section
-    const allPlans = await db.collection('plans').find({ section }).toArray();
-    const countMap = {};
-    const distinctInPlansMap = new Map();
-    allPlans.forEach(p => {
-      if (Array.isArray(p.data)) {
-        p.data.forEach(r => {
-          if (!r || typeof r !== 'object') return;
-          const rawC = String(r[findKey(r, 'Classe')] || r.Classe || r.classe || '').trim();
-          const c = cleanClassNameServer(rawC);
-          if (c && c !== '—' && c !== '-' && isClassAllowedInSection(c, section)) {
-            const cLow = c.toLowerCase();
-            if (!distinctInPlansMap.has(cLow)) {
-              distinctInPlansMap.set(cLow, c);
-            }
-            const canonC = distinctInPlansMap.get(cLow);
-            countMap[canonC] = (countMap[canonC] || 0) + 1;
-          }
-        });
-      }
-    });
-
-    let allList = Array.from(distinctInPlansMap.values());
+    const planClasses = await readPlanClassCounts(db, section);
+    const countMap = Object.fromEntries(planClasses.map(c => [c.name, c.count]));
+    let allList = planClasses.map(c => c.name);
 
     // Uniquement si aucun plan n'a de classes, utiliser la liste par défaut propre
     if (allList.length === 0) {
@@ -15397,9 +15408,9 @@ async function extractClassSubjectsAndTeachersFromPlan(db, section, targetClasse
     return !s || s === '—' || s === '-' || s === '–';
   };
 
-  const plans = await db.collection('plans').find({
+  const plans = await readPlanDocuments(db, {
     $or: [{ section: section }, { _id: new RegExp(`^${section}_`) }, { _id: section }]
-  }).toArray();
+  }, ['Leçon', 'Devoirs', 'Travaux de classe', 'Support', 'Objectifs', '_originalCopy']);
 
   // Trier par semaine décroissante pour avoir les enseignants les plus récents en priorité
   plans.sort((a, b) => (Number(b.week) || 0) - (Number(a.week) || 0));
@@ -15507,9 +15518,9 @@ app.get('/api/teacher-assignments', async (req, res) => {
       : ['Français', 'Mathématiques', 'Anglais', 'Arabe', 'Éducation Islamique', 'Éveil Scientifique', 'Arts Plastiques', 'Sport'];
 
     // Extraire les classes et matières réellement présentes dans le plan hebdomadaire de la section
-    const plans = await db.collection('plans').find({
+    const plans = await readPlanDocuments(db, {
       $or: [{ section: section }, { _id: new RegExp(`^${section}_`) }, { _id: section }]
-    }).toArray();
+    }, ['Leçon', 'Devoirs', 'Travaux de classe', 'Support', 'Objectifs', '_originalCopy']);
 
     const isPlaceholderMat = (m) => {
       const s = String(m || '').trim();
