@@ -15827,9 +15827,95 @@ app.get('/api/teacher-assignments', async (req, res) => {
 });
 
 // ============================================================================
+// MATIÈRES NOTÉES PAR CLASSE POUR LES BULLETINS UNIQUEMENT
+// Les autres matières ne disposent pas de notes et sont exclues des bulletins.
+// ============================================================================
+const BULLETIN_GRADED_SUBJECTS_BY_CLASS = {
+  PEI1: ['Anglais', 'IS', 'L.L', 'Maths', 'Arabe', 'Design', 'Sciences'],
+  PEI2: ['Anglais', 'Maths', 'Biologie', 'Arabe', 'L.L', 'IS', 'Phys. Chimie', 'Design'],
+  PEI3: ['Anglais', 'Maths', 'Biologie', 'Arabe', 'L.L', 'IS', 'Phys. Chimie', 'Design'],
+  PEI4: ['Anglais', 'Maths', 'Phys. Chimie', 'Arabe', 'L.L', 'IS', 'Biologie', 'Design'],
+  PEI5: ['SNT', 'SES', 'L.L', 'Anglais', 'IS', 'Maths', 'Phys. Chimie', 'Biologie', 'Arabe'],
+  DP2:  ['ES', 'SES', 'L.L', 'IS', 'Anglais', 'Maths', 'Biologie', 'Phys. Chimie', 'Arabe']
+};
+
+const BULLETIN_SUBJECT_ALIASES = {
+  'Anglais': ['anglais', 'english', 'eng', 'langueanglaise', 'اللغهالانجليزيه', 'اللغهالانكليزيه', 'الانجليزيه', 'الانكليزيه', 'انجليزي', 'انكليزي'],
+  'IS': ['is', 'individusetsocietes', 'individussocietes', 'individualandsocieties', 'individualsand', 'الافرادوالمجتمعات', 'افرادومجتمعات', 'افرادوالمجتمعات'],
+  'L.L': ['ll', 'langueetlitterature', 'languelitterature', 'francais', 'french', 'languefrancaise', 'اللغهوالادب', 'لغهوادب', 'فرنسي', 'فرنسيه', 'الفرنسيه', 'اللغهالفرنسيه'],
+  'Maths': ['maths', 'math', 'mathematiques', 'mathematique', 'mathematics', 'الرياضيات', 'رياضيات', 'حساب'],
+  'Arabe': ['arabe', 'arabic', 'languearabe', 'اللغهالعربيه', 'لغهعربيه', 'العربيه', 'عربي', 'عربيه'],
+  'Design': ['design', 'التصميم', 'تصميم'],
+  'Sciences': ['sciences', 'science', 'sciencesgenerales', 'sciencesintegrees', 'العلوم', 'علوم', 'علومعامه', 'العلومالعامه'],
+  'Biologie': ['biologie', 'bio', 'biology', 'svt', 'sciencesdelavie', 'sciencesdelavieetdelaterre', 'sciencesnaturelles', 'الاحياء', 'احياء', 'علومطبيعيه', 'العلومالطبيعيه', 'علومالحياهوالارض'],
+  'Phys. Chimie': ['physchimie', 'physiquechimie', 'physique', 'chimie', 'physics', 'chemistry', 'spc', 'pc', 'الفيزياءوالكيمياء', 'فيزياءوكيمياء', 'فيزياء', 'الفيزياء', 'كيمياء', 'الكيمياء', 'علومفيزيائيه', 'العلومالفيزيائيه'],
+  'SNT': ['snt', 'sciencesnumeriquesettechnologie', 'sciencesnumeriques', 'العلومالرقميهوالتقنيه', 'علومرقميهوتقنيه', 'العلومالرقميه', 'علومرقميه'],
+  'SES': ['ses', 'scienceseconomiquesetsociales', 'scienceseconomiques', 'العلومالاقتصاديهوالاجتماعيه', 'علومقتصاديهواجتماعيه', 'العلوماقتصاديهوالاجتماعيه', 'علوماقتصاديهواجتماعيه'],
+  'ES': ['es', 'enseignementscientifique', 'التعليمالعلمي', 'تعليمعلمي']
+};
+
+function normalizeBulletinSubjectStr(s) {
+  if (!s) return '';
+  return String(s)
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/[\s\-_()[\]{}:/.,+&]/g, '');
+}
+
+function getBulletinCanonicalKey(rawSubject) {
+  const norm = normalizeBulletinSubjectStr(rawSubject);
+  if (!norm) return null;
+  for (const [canonical, aliases] of Object.entries(BULLETIN_SUBJECT_ALIASES)) {
+    if (aliases.includes(norm)) return canonical;
+  }
+  return null;
+}
+
+function normalizeBulletinClassKey(classe) {
+  const normalized = (normalizeStudentClass(classe) || String(classe || '')).trim().toUpperCase().replace(/\s+/g, '');
+  for (const key of Object.keys(BULLETIN_GRADED_SUBJECTS_BY_CLASS)) {
+    if (normalized === key || normalized.startsWith(key)) return key;
+  }
+  return normalized;
+}
+
+function resolveBulletinSubjectsForClass(classe, planSubjects = []) {
+  const classKey = normalizeBulletinClassKey(classe);
+  const allowedList = BULLETIN_GRADED_SUBJECTS_BY_CLASS[classKey];
+  if (!allowedList) return null; // Classe hors tableau : conserver le comportement existant
+
+  // Retourner strictement les matières autorisées pour cette classe, dans l'ordre officiel
+  return [...allowedList];
+}
+
+function doesSubjectMatchBulletinEntry(candidateSubject, targetCanonicalOrName) {
+  if (!candidateSubject || !targetCanonicalOrName) return false;
+  const candNorm = normalizeBulletinSubjectStr(candidateSubject);
+  const targNorm = normalizeBulletinSubjectStr(targetCanonicalOrName);
+  if (!candNorm || !targNorm) return false;
+  if (candNorm === targNorm) return true;
+
+  const targetCanonical = getBulletinCanonicalKey(targetCanonicalOrName);
+  if (targetCanonical) {
+    const aliases = BULLETIN_SUBJECT_ALIASES[targetCanonical] || [];
+    if (aliases.includes(candNorm)) return true;
+    const candCanonical = getBulletinCanonicalKey(candidateSubject);
+    if (candCanonical && candCanonical === targetCanonical) return true;
+    return false;
+  }
+  return isEquivalentSubjectServer(candidateSubject, targetCanonicalOrName);
+}
+
+// ============================================================================
 // DONNÉES COMPLÈTES POUR BULLETINS SCOLAIRES DE TOUTE LA CLASSE (A4)
-// Les matières du bulletin sont strictement celles qui existent pour la classe
-// dans le plan hebdomadaire, avec filtrage selon la sélection de l'admin.
+// Pour PEI1, PEI2, PEI3, PEI4, PEI5 et DP2 : seules les matières notées
+// autorisées pour chaque classe sont incluses dans les bulletins.
 // ============================================================================
 app.get('/api/class-bulletins-data', async (req, res) => {
   try {
@@ -15878,16 +15964,16 @@ app.get('/api/class-bulletins-data', async (req, res) => {
     // Toujours trier les élèves par ordre alphabétique strict (A -> Z)
     classStudents.sort((a, b) => String(a.name || '').trim().localeCompare(String(b.name || '').trim(), 'fr', { sensitivity: 'base', numeric: true }));
 
-    // 2. Déterminer la liste des matières de la classe directement depuis le Plan Hebdomadaire (Tableau de saisie)
+    // 2. Déterminer la liste des matières de la classe (strictement filtrée pour les classes notées du bulletin)
     const planExtracted = await extractClassSubjectsAndTeachersFromPlan(db, section, classe);
     const fallbackSubjects = (section === 'garcons' || section === 'filles')
       ? ['Mathématiques', 'Français', 'Anglais', 'Arabe', 'Éducation Islamique', 'SVT', 'Physique-Chimie', 'Histoire-Géo', 'Informatique']
       : ['Français', 'Mathématiques', 'Anglais', 'Arabe', 'Éducation Islamique', 'Éveil Scientifique', 'Arts Plastiques'];
 
-    // Toutes les matières qui existent pour cette classe dans le plan hebdo
-    const allClassSubjects = (planExtracted.subjects && planExtracted.subjects.length > 0)
-      ? planExtracted.subjects
-      : fallbackSubjects;
+    const restrictedBulletinSubjects = resolveBulletinSubjectsForClass(classe, planExtracted.subjects || []);
+    const allClassSubjects = restrictedBulletinSubjects
+      ? restrictedBulletinSubjects
+      : ((planExtracted.subjects && planExtracted.subjects.length > 0) ? planExtracted.subjects : fallbackSubjects);
     const planSubjectTeachersMap = planExtracted.subjectTeachers || new Map();
 
     // 3. Filtrer selon les matières sélectionnées par l'administrateur lors du téléchargement / impression
@@ -15908,10 +15994,12 @@ app.get('/api/class-bulletins-data', async (req, res) => {
     let subjectsToBuild = allClassSubjects;
     if (selectedSubjectsList.length > 0) {
       const filtered = allClassSubjects.filter(s =>
-        selectedSubjectsList.some(sel => sel.toLowerCase() === s.toLowerCase() || isEquivalentSubjectServer(s, sel))
+        selectedSubjectsList.some(sel => sel.toLowerCase() === s.toLowerCase() || doesSubjectMatchBulletinEntry(sel, s))
       );
       if (filtered.length > 0) {
         subjectsToBuild = filtered;
+      } else if (restrictedBulletinSubjects) {
+        subjectsToBuild = [];
       } else {
         subjectsToBuild = selectedSubjectsList;
       }
@@ -15948,9 +16036,16 @@ app.get('/api/class-bulletins-data', async (req, res) => {
         return planSubjectTeachersMap.get(subj);
       }
       for (const [k, v] of planSubjectTeachersMap.entries()) {
-        if (isEquivalentSubjectServer(k, subj) && v) return v;
+        if (doesSubjectMatchBulletinEntry(k, subj) && v) return v;
       }
-      return resolveSectionTeacher(section, classe, subj, '', subTeacherDocs);
+      const matchedAlias = resolveSectionTeacher(section, classe, subj, '', subTeacherDocs);
+      if (matchedAlias && matchedAlias !== '—') return matchedAlias;
+      const aliases = BULLETIN_SUBJECT_ALIASES[subj] || [];
+      for (const alias of aliases) {
+        const res = resolveSectionTeacher(section, classe, alias, '', subTeacherDocs);
+        if (res && res !== '—') return res;
+      }
+      return matchedAlias;
     };
 
     // Fonction de calcul strict (arrondi à l'unité pour CW et HW, case vide si note non saisie) pour un élève et une matière
@@ -15958,12 +16053,12 @@ app.get('/api/class-bulletins-data', async (req, res) => {
       const normStName = normalizeStudentName(stName);
       const saved = savedGrades.find(g => 
         normalizeStudentName(g.studentName || '') === normStName &&
-        isEquivalentSubjectServer(g.subject, subj)
+        doesSubjectMatchBulletinEntry(g.subject, subj)
       );
 
       const stEvals = allEvaluations.filter(ev => {
         const evNorm = normalizeStudentName(ev.studentName || '');
-        return (evNorm === normStName || evNorm.includes(normStName)) && isEquivalentSubjectServer(ev.subject, subj);
+        return (evNorm === normStName || evNorm.includes(normStName)) && doesSubjectMatchBulletinEntry(ev.subject, subj);
       });
 
       let computedHw = '';

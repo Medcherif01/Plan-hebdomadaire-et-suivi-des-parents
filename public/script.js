@@ -23149,6 +23149,29 @@ function getSelectedBulletinModalSubjects() {
     return Array.from(checkedCbs).map(cb => cb.value).filter(Boolean);
 }
 
+const BULLETIN_GRADED_SUBJECTS_BY_CLASS = {
+    PEI1: ['Anglais', 'IS', 'L.L', 'Maths', 'Arabe', 'Design', 'Sciences'],
+    PEI2: ['Anglais', 'Maths', 'Biologie', 'Arabe', 'L.L', 'IS', 'Phys. Chimie', 'Design'],
+    PEI3: ['Anglais', 'Maths', 'Biologie', 'Arabe', 'L.L', 'IS', 'Phys. Chimie', 'Design'],
+    PEI4: ['Anglais', 'Maths', 'Phys. Chimie', 'Arabe', 'L.L', 'IS', 'Biologie', 'Design'],
+    PEI5: ['SNT', 'SES', 'L.L', 'Anglais', 'IS', 'Maths', 'Phys. Chimie', 'Biologie', 'Arabe'],
+    DP2:  ['ES', 'SES', 'L.L', 'IS', 'Anglais', 'Maths', 'Biologie', 'Phys. Chimie', 'Arabe']
+};
+
+function getBulletinGradedSubjectsForClass(classe) {
+    const clean = String(classe || '')
+        .trim()
+        .toUpperCase()
+        .replace(/GAR[ÇC]ONS|FILLES|SECTION/g, '')
+        .replace(/\s+/g, '');
+    for (const key of Object.keys(BULLETIN_GRADED_SUBJECTS_BY_CLASS)) {
+        if (clean === key || clean.startsWith(key)) {
+            return [...BULLETIN_GRADED_SUBJECTS_BY_CLASS[key]];
+        }
+    }
+    return null;
+}
+
 async function populateBulletinModalSubjects(presetSubject) {
     const secSelect = document.getElementById('bulletinModalSectionSelect');
     const classSelect = document.getElementById('bulletinModalClassSelect');
@@ -23160,64 +23183,70 @@ async function populateBulletinModalSubjects(presetSubject) {
     const chosenClass = (classSelect?.value || '').trim();
 
     if (checkboxesContainer) {
-        checkboxesContainer.innerHTML = '<div style="grid-column:1/-1; color:#64748B; font-size:0.82rem; padding:6px;"><i class="fas fa-spinner fa-spin"></i> Extraction des matières de la classe depuis le plan hebdomadaire...</div>';
+        checkboxesContainer.innerHTML = '<div style="grid-column:1/-1; color:#64748B; font-size:0.82rem; padding:6px;"><i class="fas fa-spinner fa-spin"></i> Chargement des matières notées de la classe...</div>';
     }
     if (countEl) {
-        countEl.textContent = 'Chargement des matières du plan hebdomadaire...';
+        countEl.textContent = 'Chargement des matières du bulletin...';
     }
 
     let classSubjects = [];
-    const isPlaceholderMat = (m) => {
-        const s = String(m || '').trim();
-        return !s || s === '—' || s === '-' || s === '–';
-    };
+    const fixedBulletinSubjects = getBulletinGradedSubjectsForClass(chosenClass);
 
-    // 1. Chercher d'abord dans le plan hebdo en mémoire (window.planData) si c'est la section courante
-    if (sec === (currentSection || 'garcons').toLowerCase() && Array.isArray(window.planData) && window.planData.length > 0 && chosenClass) {
-        const clsK = typeof findHKey === 'function' ? findHKey('Classe') : 'Classe';
-        const matK = typeof findHKey === 'function' ? findHKey('Matière') : 'Matière';
-        const subjMap = new Map();
-        window.planData.forEach(r => {
-            if (!r || r.isReadOnlyCrossSection) return;
-            const c = String(r[clsK] || r.Classe || r.classe || '').trim();
-            if (!c || !(c.toLowerCase() === chosenClass.toLowerCase() || (typeof isClassMatch === 'function' && isClassMatch(c, chosenClass)))) return;
-            const m = String(r[matK] || r['Matière'] || r.matiere || '').trim();
-            if (isPlaceholderMat(m)) return;
-            let exists = false;
-            for (const [k, val] of subjMap.entries()) {
-                if (k === m.toLowerCase() || (typeof isEquivalentSubject === 'function' && isEquivalentSubject(val, m))) {
-                    exists = true;
-                    break;
+    if (fixedBulletinSubjects && fixedBulletinSubjects.length > 0) {
+        classSubjects = fixedBulletinSubjects;
+    } else {
+        const isPlaceholderMat = (m) => {
+            const s = String(m || '').trim();
+            return !s || s === '—' || s === '-' || s === '–';
+        };
+
+        // 1. Chercher d'abord dans le plan hebdo en mémoire (window.planData) si c'est la section courante
+        if (sec === (currentSection || 'garcons').toLowerCase() && Array.isArray(window.planData) && window.planData.length > 0 && chosenClass) {
+            const clsK = typeof findHKey === 'function' ? findHKey('Classe') : 'Classe';
+            const matK = typeof findHKey === 'function' ? findHKey('Matière') : 'Matière';
+            const subjMap = new Map();
+            window.planData.forEach(r => {
+                if (!r || r.isReadOnlyCrossSection) return;
+                const c = String(r[clsK] || r.Classe || r.classe || '').trim();
+                if (!c || !(c.toLowerCase() === chosenClass.toLowerCase() || (typeof isClassMatch === 'function' && isClassMatch(c, chosenClass)))) return;
+                const m = String(r[matK] || r['Matière'] || r.matiere || '').trim();
+                if (isPlaceholderMat(m)) return;
+                let exists = false;
+                for (const [k, val] of subjMap.entries()) {
+                    if (k === m.toLowerCase() || (typeof isEquivalentSubject === 'function' && isEquivalentSubject(val, m))) {
+                        exists = true;
+                        break;
+                    }
                 }
+                if (!exists) subjMap.set(m.toLowerCase(), m);
+            });
+            if (subjMap.size > 0) {
+                classSubjects = Array.from(subjMap.values());
             }
-            if (!exists) subjMap.set(m.toLowerCase(), m);
-        });
-        if (subjMap.size > 0) {
-            classSubjects = Array.from(subjMap.values());
         }
-    }
 
-    // 2. Interroger le serveur (/api/class-bulletins-data) pour récupérer la liste exacte des matières de la classe dans le plan hebdo
-    if (classSubjects.length === 0 && chosenClass) {
-        try {
-            const sem = document.getElementById('bulletinModalSemesterSelect')?.value || 'S1';
-            const res = await fetch(`/api/class-bulletins-data?section=${encodeURIComponent(sec)}&classe=${encodeURIComponent(chosenClass)}&semester=${encodeURIComponent(sem)}`);
-            if (res.ok) {
-                const data = await res.json();
-                if (Array.isArray(data.allClassSubjects) && data.allClassSubjects.length > 0) {
-                    classSubjects = data.allClassSubjects;
-                } else if (Array.isArray(data.subjects) && data.subjects.length > 0) {
-                    classSubjects = data.subjects;
+        // 2. Interroger le serveur (/api/class-bulletins-data) pour récupérer la liste exacte des matières de la classe dans le plan hebdo
+        if (classSubjects.length === 0 && chosenClass) {
+            try {
+                const sem = document.getElementById('bulletinModalSemesterSelect')?.value || 'S1';
+                const res = await fetch(`/api/class-bulletins-data?section=${encodeURIComponent(sec)}&classe=${encodeURIComponent(chosenClass)}&semester=${encodeURIComponent(sem)}`);
+                if (res.ok) {
+                    const data = await res.json();
+                    if (Array.isArray(data.allClassSubjects) && data.allClassSubjects.length > 0) {
+                        classSubjects = data.allClassSubjects;
+                    } else if (Array.isArray(data.subjects) && data.subjects.length > 0) {
+                        classSubjects = data.subjects;
+                    }
                 }
-            }
-        } catch (e) {}
-    }
+            } catch (e) {}
+        }
 
-    // 3. Fallback uniquement si aucune matière n'a été trouvée
-    if (classSubjects.length === 0) {
-        classSubjects = (sec === 'garcons' || sec === 'filles')
-          ? ['Mathématiques', 'Français', 'Anglais', 'Arabe', 'Éducation Islamique', 'SVT', 'Physique-Chimie', 'Histoire-Géo', 'Informatique']
-          : (sec === 'primaire' ? ['Français', 'Mathématiques', 'Anglais', 'Arabe', 'Éducation Islamique', 'Éveil Scientifique', 'Arts Plastiques'] : ['Activités Graphiques', 'Langage & Communication', 'Éveil Scientifique', 'Activités Physiques']);
+        // 3. Fallback uniquement si aucune matière n'a été trouvée
+        if (classSubjects.length === 0) {
+            classSubjects = (sec === 'garcons' || sec === 'filles')
+              ? ['Mathématiques', 'Français', 'Anglais', 'Arabe', 'Éducation Islamique', 'SVT', 'Physique-Chimie', 'Histoire-Géo', 'Informatique']
+              : (sec === 'primaire' ? ['Français', 'Mathématiques', 'Anglais', 'Arabe', 'Éducation Islamique', 'Éveil Scientifique', 'Arts Plastiques'] : ['Activités Graphiques', 'Langage & Communication', 'Éveil Scientifique', 'Activités Physiques']);
+        }
     }
 
     if (subjSelect) {
@@ -23269,7 +23298,7 @@ function buildAllSubjectsSinglePageHTML(data, chosenClass, chosenSemester, secti
       subjects = students[0].subjects.map(s => s.subject);
     }
     if (subjects.length === 0) {
-      subjects = ['Français', 'Mathématiques', 'Anglais', 'SVT', 'Physique-Chimie', 'Histoire-Géo', 'Arabe', 'Éducation Islamique'];
+      subjects = getBulletinGradedSubjectsForClass(chosenClass) || ['Français', 'Mathématiques', 'Anglais', 'SVT', 'Physique-Chimie', 'Histoire-Géo', 'Arabe', 'Éducation Islamique'];
     }
 
     // Récupérer le nom de l'enseignant par matière depuis subjectSheets
