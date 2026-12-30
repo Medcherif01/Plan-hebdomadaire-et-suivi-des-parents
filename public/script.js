@@ -23355,7 +23355,7 @@ function getCleanBulletinA4Styles() {
     return `
         @page {
             size: A4 portrait;
-            margin: 12mm 12mm;
+            margin: 6mm 7mm;
         }
         * { box-sizing: border-box; }
         body {
@@ -23363,9 +23363,9 @@ function getCleanBulletinA4Styles() {
             color: #0F172A;
             background: #F1F5F9;
             margin: 0;
-            padding: 14px;
-            font-size: 12pt;
-            line-height: 1.35;
+            padding: 10px;
+            font-size: 10pt;
+            line-height: 1.2;
             -webkit-print-color-adjust: exact;
             print-color-adjust: exact;
         }
@@ -23374,56 +23374,56 @@ function getCleanBulletinA4Styles() {
             top: 0;
             z-index: 1000;
             background: #FFFFFF;
-            padding: 12px 18px;
-            border-radius: 10px;
-            box-shadow: 0 4px 16px rgba(15, 23, 42, 0.1);
+            padding: 10px 14px;
+            border-radius: 8px;
+            box-shadow: 0 4px 14px rgba(15, 23, 42, 0.1);
             display: flex;
             justify-content: space-between;
             align-items: center;
             flex-wrap: wrap;
-            gap: 10px;
-            margin: 0 auto 18px auto;
+            gap: 8px;
+            margin: 0 auto 14px auto;
             border: 1px solid #CBD5E1;
             max-width: 210mm;
         }
         .no-print-title {
-            font-size: 12pt;
+            font-size: 11pt;
             font-weight: 700;
             color: #1E3A8A;
         }
         .no-print-sub {
-            font-size: 10pt;
+            font-size: 9pt;
             color: #475569;
             margin-top: 2px;
         }
         .no-print-actions {
             display: flex;
-            gap: 10px;
+            gap: 8px;
             flex-wrap: wrap;
         }
         .btn-action-print {
             background: #1E3A8A;
             color: #FFFFFF;
             border: none;
-            padding: 9px 16px;
-            border-radius: 8px;
+            padding: 7px 14px;
+            border-radius: 7px;
             font-weight: 700;
             cursor: pointer;
-            font-size: 11pt;
+            font-size: 10pt;
         }
         .btn-action-download {
             background: #059669;
             color: #FFFFFF;
             border: none;
-            padding: 9px 16px;
-            border-radius: 8px;
+            padding: 7px 14px;
+            border-radius: 7px;
             font-weight: 700;
             cursor: pointer;
-            font-size: 11pt;
+            font-size: 10pt;
         }
         .bulletin-class-block {
             max-width: 210mm;
-            margin: 0 auto 24px auto;
+            margin: 0 auto 18px auto;
         }
         .bulletin-class-block.page-break-before {
             page-break-before: always;
@@ -23432,14 +23432,23 @@ function getCleanBulletinA4Styles() {
         .bulletin-sheet {
             background: #FFFFFF;
             border: 1px solid #CBD5E1;
-            border-radius: 6px;
-            padding: 16px 18px;
-            margin: 0 auto 22px auto;
-            max-width: 210mm;
-            box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
+            border-radius: 5px;
+            padding: 8px 10px;
+            margin: 0 auto 14px auto;
+            width: 210mm;
+            max-width: 100%;
+            box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+        }
+        .bulletin-sheet.class-page {
+            width: 210mm;
+            max-width: 100%;
+            padding: 6mm 7mm;
+            page-break-inside: avoid;
+            break-inside: avoid;
         }
         .bulletin-sheet.student-page {
             min-height: 270mm;
+            padding: 10px 12px;
             display: flex;
             flex-direction: column;
             justify-content: space-between;
@@ -23454,14 +23463,14 @@ function getCleanBulletinA4Styles() {
             display: flex;
             align-items: center;
             justify-content: space-between;
-            gap: 12px;
-            border-bottom: 2px solid #1E3A8A;
-            padding-bottom: 10px;
-            margin-bottom: 16px;
+            gap: 8px;
+            border-bottom: 1.5px solid #1E3A8A;
+            padding-bottom: 4px;
+            margin-bottom: 6px;
         }
         .school-logo {
-            width: 56px;
-            height: 56px;
+            width: 36px;
+            height: 36px;
             object-fit: contain;
             flex-shrink: 0;
         }
@@ -23470,34 +23479,34 @@ function getCleanBulletinA4Styles() {
             flex: 1;
         }
         .school-title-fr {
-            font-size: 14pt;
+            font-size: 12pt;
             font-weight: 800;
             color: #1E3A8A;
             margin: 0;
-            line-height: 1.25;
+            line-height: 1.15;
         }
         .school-title-ar {
             font-family: 'Amiri', serif;
-            font-size: 14pt;
+            font-size: 12.5pt;
             font-weight: 700;
             color: #1E3A8A;
             direction: rtl;
-            line-height: 1.25;
+            line-height: 1.15;
         }
         .doc-subtitle {
-            font-size: 11.5pt;
+            font-size: 9.5pt;
             font-weight: 600;
             color: #334155;
-            margin-top: 4px;
+            margin-top: 2px;
         }
         .class-badge {
             border: 1.5px solid #1E3A8A;
             color: #1E3A8A;
             background: #F8FAFC;
             font-weight: 800;
-            font-size: 11.5pt;
-            padding: 6px 12px;
-            border-radius: 6px;
+            font-size: 10pt;
+            padding: 4px 9px;
+            border-radius: 5px;
             text-align: center;
             white-space: nowrap;
         }
@@ -23507,50 +23516,49 @@ function getCleanBulletinA4Styles() {
         }
         .subject-block {
             background: #FFFFFF;
-            border: 1.5px solid #CBD5E1;
-            border-radius: 6px;
-            padding: 14px 16px;
-            margin-bottom: 24px;
+            border: 1px solid #CBD5E1;
+            border-radius: 4px;
+            padding: 4px 6px;
+            margin-bottom: 6px;
             page-break-inside: avoid;
             break-inside: avoid;
         }
-        .subject-block.allow-break {
-            page-break-inside: auto;
-            break-inside: auto;
+        .subject-block:last-child {
+            margin-bottom: 0;
         }
         .subject-block-header {
             display: flex;
             justify-content: space-between;
             align-items: center;
             flex-wrap: wrap;
-            gap: 8px;
-            padding-bottom: 8px;
-            margin-bottom: 10px;
-            border-bottom: 2px solid #1E3A8A;
-            font-size: 12pt;
+            gap: 6px;
+            padding-bottom: 2px;
+            margin-bottom: 3px;
+            border-bottom: 1.5px solid #1E3A8A;
+            font-size: 10pt;
         }
         .subject-block-title {
-            font-size: 13.5pt;
+            font-size: 10.5pt;
             font-weight: 800;
             color: #1E3A8A;
         }
         .subject-block-meta {
-            font-size: 11.5pt;
+            font-size: 9.5pt;
             color: #334155;
             font-weight: 600;
         }
         .student-banner {
             background: #F8FAFC;
-            border: 1.5px solid #CBD5E1;
-            border-radius: 6px;
-            padding: 10px 14px;
-            margin-bottom: 14px;
+            border: 1px solid #CBD5E1;
+            border-radius: 5px;
+            padding: 6px 10px;
+            margin-bottom: 8px;
             display: flex;
             justify-content: space-between;
             align-items: center;
             flex-wrap: wrap;
-            gap: 8px;
-            font-size: 12pt;
+            gap: 6px;
+            font-size: 10pt;
         }
         .student-banner strong {
             color: #0F172A;
@@ -23558,7 +23566,7 @@ function getCleanBulletinA4Styles() {
         .grades-table {
             width: 100%;
             border-collapse: collapse;
-            font-size: 12pt;
+            font-size: 10pt;
             background: #FFFFFF;
         }
         .grades-table thead {
@@ -23572,81 +23580,91 @@ function getCleanBulletinA4Styles() {
             background: #1E3A8A;
             color: #FFFFFF;
             font-weight: 700;
-            padding: 8px 9px;
+            padding: 3px 5px;
             border: 1px solid #1E3A8A;
             text-align: center;
-            font-size: 11.5pt;
-            line-height: 1.25;
+            font-size: 10pt;
+            line-height: 1.15;
         }
         .grades-table th.col-left,
         .grades-table td.col-left {
             text-align: left;
-            padding-left: 10px;
+            padding-left: 7px;
         }
         .grades-table td {
             border: 1px solid #94A3B8;
-            padding: 7px 9px;
+            padding: 2px 5px;
             text-align: center;
             vertical-align: middle;
-            font-size: 12pt;
+            font-size: 10pt;
             color: #0F172A;
-            height: 36px;
+            line-height: 1.15;
+            height: auto;
         }
         .grades-table tbody tr:nth-child(even) td {
             background: #F8FAFC;
         }
         .grades-table td.col-name {
             text-align: left;
-            padding-left: 10px;
+            padding-left: 7px;
             font-weight: 600;
         }
         .grades-table td.col-sig {
-            min-width: 135px;
-            width: 155px;
+            min-width: 120px;
+            width: 138px;
         }
         .prof-signature-bar {
-            margin-top: 14px;
-            padding: 12px 14px;
-            border: 1.5px dashed #64748B;
-            border-radius: 6px;
+            margin-top: 3px;
+            padding: 3px 8px;
+            border: 1px dashed #64748B;
+            border-radius: 4px;
             background: #F8FAFC;
             display: flex;
             justify-content: space-between;
-            align-items: flex-end;
-            gap: 16px;
-            min-height: 68px;
-            font-size: 12pt;
+            align-items: center;
+            flex-wrap: nowrap;
+            gap: 10px;
+            min-height: 22px;
+            font-size: 10pt;
             page-break-inside: avoid;
             break-inside: avoid;
         }
         .prof-signature-label {
             font-weight: 700;
             color: #1E293B;
+            white-space: nowrap;
+        }
+        .prof-signature-right {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            white-space: nowrap;
+            font-size: 10pt;
+            font-weight: 600;
+            color: #334155;
         }
         .prof-signature-line {
-            font-size: 11.5pt;
-            color: #334155;
-            min-width: 240px;
-            border-bottom: 1.5px solid #334155;
-            padding-bottom: 3px;
-            text-align: center;
+            display: inline-block;
+            width: 150px;
+            border-bottom: 1px solid #334155;
+            height: 12px;
         }
         .student-footer-signatures {
             display: grid;
             grid-template-columns: 1fr 1fr;
-            gap: 16px;
-            margin-top: 20px;
-            padding-top: 12px;
-            border-top: 1.5px solid #CBD5E1;
+            gap: 12px;
+            margin-top: 14px;
+            padding-top: 8px;
+            border-top: 1px solid #CBD5E1;
             page-break-inside: avoid;
             break-inside: avoid;
         }
         .footer-sig-box {
-            border: 1.5px dashed #64748B;
-            border-radius: 6px;
-            padding: 10px 14px;
-            min-height: 80px;
-            font-size: 11.5pt;
+            border: 1px dashed #64748B;
+            border-radius: 5px;
+            padding: 8px 10px;
+            min-height: 62px;
+            font-size: 10pt;
             font-weight: 700;
             color: #334155;
             display: flex;
@@ -23654,19 +23672,19 @@ function getCleanBulletinA4Styles() {
             justify-content: space-between;
         }
         .empty-note {
-            font-size: 12pt;
+            font-size: 10pt;
             color: #64748B;
             text-align: center;
-            padding: 18px;
+            padding: 12px;
             border: 1px dashed #CBD5E1;
-            border-radius: 6px;
+            border-radius: 5px;
         }
         @media print {
             body {
                 background: #FFFFFF !important;
                 padding: 0 !important;
                 margin: 0 !important;
-                font-size: 12pt !important;
+                font-size: 10pt !important;
             }
             .no-print-bar {
                 display: none !important;
@@ -23675,12 +23693,18 @@ function getCleanBulletinA4Styles() {
                 max-width: none !important;
                 margin: 0 !important;
             }
-            .bulletin-sheet {
+            .bulletin-class-block.page-break-before {
+                page-break-before: always !important;
+                break-before: page !important;
+            }
+            .bulletin-sheet,
+            .bulletin-sheet.class-page {
                 border: none !important;
                 box-shadow: none !important;
                 border-radius: 0 !important;
                 padding: 0 !important;
-                margin: 0 0 18px 0 !important;
+                margin: 0 auto !important;
+                width: 100% !important;
                 max-width: none !important;
             }
             .bulletin-sheet.student-page {
@@ -23727,7 +23751,7 @@ function buildCleanSubjectStackedSectionHTML(data, chosenClass, chosenSemester, 
     const effectiveSheets = sheetsToRender.length > 0 ? sheetsToRender : subjectSheets;
 
     let html = `
-        <div class="bulletin-sheet">
+        <div class="bulletin-sheet class-page">
             <div class="school-header">
                 <img src="${logoUrl}" alt="Logo Al-Kawthar" class="school-logo" onerror="this.style.display='none'">
                 <div class="school-header-center">
@@ -23750,10 +23774,9 @@ function buildCleanSubjectStackedSectionHTML(data, chosenClass, chosenSemester, 
                 String(a.studentName || '').trim().localeCompare(String(b.studentName || '').trim(), 'fr', { sensitivity: 'base', numeric: true })
             );
             const tName = (sheet.teacher && String(sheet.teacher).trim() !== '—') ? String(sheet.teacher).trim() : '';
-            const allowBreakCls = stList.length > 20 ? ' allow-break' : '';
 
             html += `
-                <div class="subject-block${allowBreakCls}">
+                <div class="subject-block">
                     <div class="subject-block-header">
                         <div class="subject-block-title">${escapeHtml(sheet.subject)}</div>
                         <div class="subject-block-meta">Classe : ${escapeHtml(chosenClass)} (${stList.length} él.)</div>
@@ -23762,12 +23785,12 @@ function buildCleanSubjectStackedSectionHTML(data, chosenClass, chosenSemester, 
                     <table class="grades-table">
                         <thead>
                             <tr>
-                                <th style="width:46px;">N°</th>
+                                <th style="width:36px;">N°</th>
                                 <th class="col-left">Nom &amp; Prénom</th>
-                                <th style="width:82px;">HW<br>/${maxHw}</th>
-                                <th style="width:82px;">CW<br>/${maxCw}</th>
-                                <th style="width:88px;">Éval.<br>/${maxEval}</th>
-                                <th style="width:88px;">Exam.<br>/${maxExam}</th>
+                                <th style="width:66px;">HW /${maxHw}</th>
+                                <th style="width:66px;">CW /${maxCw}</th>
+                                <th style="width:74px;">Éval. /${maxEval}</th>
+                                <th style="width:74px;">Exam. /${maxExam}</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -23786,11 +23809,11 @@ function buildCleanSubjectStackedSectionHTML(data, chosenClass, chosenSemester, 
 
                     <div class="prof-signature-bar">
                         <div class="prof-signature-label">
-                            Professeur : ${tName ? escapeHtml(tName) : '________________________'}
+                            Professeur : ${tName ? escapeHtml(tName) : '_____________________'}
                         </div>
-                        <div>
-                            <div style="font-size:10.5pt; font-weight:600; color:#475569; margin-bottom:24px;">Signature du professeur :</div>
-                            <div class="prof-signature-line"></div>
+                        <div class="prof-signature-right">
+                            <span>Signature :</span>
+                            <span class="prof-signature-line"></span>
                         </div>
                     </div>
                 </div>
@@ -23913,6 +23936,20 @@ function wrapCleanBulletinDocument(title, subtitle, downloadFilename, bodyConten
     </div>
     ${bodyContentHTML}
     <script>
+        function fitClassSheetsToOneA4Page() {
+            var MAX_H = 1040; // ~275mm à 96dpi (tient dans 285mm utiles A4 portrait avec marges 6mm)
+            var sheets = document.querySelectorAll('.bulletin-sheet.class-page');
+            sheets.forEach(function (sheet) {
+                sheet.style.zoom = '';
+                var cs = window.getComputedStyle(sheet);
+                var padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+                var contentH = sheet.scrollHeight - padY;
+                if (contentH > MAX_H) {
+                    var scale = Math.max(0.2, Math.floor((MAX_H / contentH) * 1000) / 1000);
+                    sheet.style.zoom = String(scale);
+                }
+            });
+        }
         function downloadBulletinsStandalone() {
             const blob = new Blob([document.documentElement.outerHTML], { type: 'text/html;charset=utf-8' });
             const a = document.createElement('a');
@@ -23922,6 +23959,13 @@ function wrapCleanBulletinDocument(title, subtitle, downloadFilename, bodyConten
             a.click();
             document.body.removeChild(a);
         }
+        document.addEventListener('DOMContentLoaded', fitClassSheetsToOneA4Page);
+        window.addEventListener('load', fitClassSheetsToOneA4Page);
+        window.addEventListener('beforeprint', fitClassSheetsToOneA4Page);
+        if (document.fonts && document.fonts.ready) {
+            document.fonts.ready.then(fitClassSheetsToOneA4Page);
+        }
+        setTimeout(fitClassSheetsToOneA4Page, 150);
     </script>
 </body>
 </html>`;
@@ -23932,7 +23976,7 @@ function buildAllSubjectsSinglePageHTML(data, chosenClass, chosenSemester, secti
     const filename = `Bulletins_Matieres_A4_${chosenClass}_${chosenSemester}.html`.replace(/[\s\/]+/g, '_');
     return wrapCleanBulletinDocument(
         `Bulletins Scolaires A4 — ${chosenClass} (${chosenSemester})`,
-        'Matières empilées • Police 12pt • Notes saisies uniquement • Signatures professeurs',
+        '1 feuille A4 / classe • Police 10pt • Notes saisies uniquement • Signatures professeurs',
         filename,
         bodyHTML
     );
@@ -23947,7 +23991,9 @@ function buildClassBulletinsHTML(data, chosenClass, chosenSemester, section, cho
     const filename = `${isIndividual ? 'Bulletins_Individuels' : 'Bulletins_Matieres'}_A4_${chosenClass}_${chosenSemester}.html`.replace(/[\s\/]+/g, '_');
     return wrapCleanBulletinDocument(
         `${isIndividual ? 'Bulletins Individuels' : 'Bulletins par Matière'} A4 — ${chosenClass} (${semLabel})`,
-        'Police 12pt • Notes saisies uniquement • Sans moyenne ni mention • Signatures professeurs',
+        isIndividual
+            ? '1 feuille A4 / élève • Police 10pt • Notes saisies uniquement • Signatures professeurs'
+            : '1 feuille A4 / classe • Police 10pt • Notes saisies uniquement • Signatures professeurs',
         filename,
         bodyHTML
     );
@@ -24100,7 +24146,7 @@ async function generateAllClassesBulletins(mode = 'download') {
 
         const fullHTML = wrapCleanBulletinDocument(
             `Bulletins Scolaires A4 — Toutes les classes (${sectionLabel}, ${semLabel})`,
-            `${includedClasses} classe(s) • ${totalStudents} élève(s) • Police 12pt • Notes saisies uniquement`,
+            `${includedClasses} classe(s) • ${totalStudents} élève(s) • 1 feuille A4 / classe • Police 10pt • Notes saisies uniquement`,
             lastGeneratedBulletinsFilename,
             blocks.join('\n')
         );
