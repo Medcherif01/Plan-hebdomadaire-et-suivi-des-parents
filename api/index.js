@@ -15447,9 +15447,14 @@ app.get('/api/student-grades-data', async (req, res) => {
     const semClean = String(semester || '1').trim();
     const semNum = semClean.replace(/^s/i, '');
     const semesterVariants = [semClean, semNum, `S${semNum}`, `Semestre ${semNum}`];
-    const query = { section, classe, semester: { $in: semesterVariants } };
-    if (subject) query.subject = subject;
-    const existingGrades = await db.collection('studentGrades').find(query).toArray();
+    const query = { section, semester: { $in: semesterVariants } };
+    const rawExistingGrades = await db.collection('studentGrades').find(query).toArray();
+    const existingGrades = rawExistingGrades.filter(g => {
+      const classOk = g.classe === classe || isClassMatchServer(g.classe, classe);
+      if (!classOk) return false;
+      if (!subject) return true;
+      return doesSubjectMatchBulletinEntry(g.subject, subject);
+    });
 
     // 3. Récupérer toutes les évaluations cumulées de la section (indépendance stricte + auto-validation 2 semaines)
     const evalSectionFilter = section === 'garcons'
@@ -15482,7 +15487,7 @@ app.get('/api/student-grades-data', async (req, res) => {
       });
 
       const subjectEvals = subject 
-        ? studentEvals.filter(ev => isEquivalentSubjectServer(ev.subject, subject))
+        ? studentEvals.filter(ev => doesSubjectMatchBulletinEntry(ev.subject, subject))
         : studentEvals;
       const effectiveEvals = subjectEvals.length > 0 ? subjectEvals : studentEvals;
 
@@ -15734,9 +15739,10 @@ app.get('/api/teacher-assignments', async (req, res) => {
       const allPairs = [];
       const allSubjectsSet = new Set();
       sectionClasses.forEach(c => {
-        const subjsForClass = (classSubjectsMap[c] && classSubjectsMap[c].length > 0)
-          ? classSubjectsMap[c]
-          : fallbackStandardSubjects;
+        const restrictedSubjects = resolveBulletinSubjectsForClass(c);
+        const subjsForClass = restrictedSubjects
+          ? restrictedSubjects
+          : ((classSubjectsMap[c] && classSubjectsMap[c].length > 0) ? classSubjectsMap[c] : fallbackStandardSubjects);
         classSubjectsMap[c] = subjsForClass;
         subjsForClass.forEach(s => {
           allPairs.push({ classe: c, subject: s });
@@ -15810,12 +15816,39 @@ app.get('/api/teacher-assignments', async (req, res) => {
       }
     }
 
-    const assignedClasses = Array.from(new Set(assignedPairs.map(p => p.classe))).sort();
-    const assignedSubjects = Array.from(new Set(assignedPairs.map(p => p.subject))).sort();
+    // Filtrer les matières assignées à l'enseignant selon la liste officielle par classe (PEI1-PEI5, DP2)
+    sectionClasses.forEach(c => {
+      const restricted = resolveBulletinSubjectsForClass(c);
+      if (restricted) classSubjectsMap[c] = restricted;
+    });
+
+    const filteredPairs = [];
+    const filteredPairKeys = new Set();
+    assignedPairs.forEach(p => {
+      const restricted = resolveBulletinSubjectsForClass(p.classe);
+      if (restricted) {
+        const matchedCanonical = restricted.find(allowed => doesSubjectMatchBulletinEntry(p.subject, allowed));
+        if (!matchedCanonical) return;
+        const k = `${p.classe.toLowerCase()}|||${matchedCanonical.toLowerCase()}`;
+        if (!filteredPairKeys.has(k)) {
+          filteredPairKeys.add(k);
+          filteredPairs.push({ classe: p.classe, subject: matchedCanonical });
+        }
+      } else {
+        const k = `${p.classe.toLowerCase()}|||${p.subject.toLowerCase()}`;
+        if (!filteredPairKeys.has(k)) {
+          filteredPairKeys.add(k);
+          filteredPairs.push(p);
+        }
+      }
+    });
+
+    const assignedClasses = Array.from(new Set(filteredPairs.map(p => p.classe))).sort();
+    const assignedSubjects = Array.from(new Set(filteredPairs.map(p => p.subject))).sort();
 
     res.json({
       isAdmin: false,
-      pairs: assignedPairs,
+      pairs: filteredPairs,
       classes: assignedClasses,
       subjects: assignedSubjects,
       classSubjectsMap
@@ -15836,13 +15869,14 @@ const BULLETIN_GRADED_SUBJECTS_BY_CLASS = {
   PEI3: ['Anglais', 'Maths', 'Biologie', 'Arabe', 'L.L', 'IS', 'Phys. Chimie', 'Design'],
   PEI4: ['Anglais', 'Maths', 'Phys. Chimie', 'Arabe', 'L.L', 'IS', 'Biologie', 'Design'],
   PEI5: ['SNT', 'SES', 'L.L', 'Anglais', 'IS', 'Maths', 'Phys. Chimie', 'Biologie', 'Arabe'],
-  DP2:  ['ES', 'SES', 'L.L', 'IS', 'Anglais', 'Maths', 'Biologie', 'Phys. Chimie', 'Arabe']
+  DP2:  ['ES', 'SES', 'Philosophie', 'IS', 'Anglais', 'Maths', 'Biologie', 'Phys. Chimie', 'Arabe']
 };
 
 const BULLETIN_SUBJECT_ALIASES = {
   'Anglais': ['anglais', 'english', 'eng', 'langueanglaise', 'اللغهالانجليزيه', 'اللغهالانكليزيه', 'الانجليزيه', 'الانكليزيه', 'انجليزي', 'انكليزي'],
   'IS': ['is', 'individusetsocietes', 'individussocietes', 'individualandsocieties', 'individualsand', 'الافرادوالمجتمعات', 'افرادومجتمعات', 'افرادوالمجتمعات'],
   'L.L': ['ll', 'langueetlitterature', 'languelitterature', 'francais', 'french', 'languefrancaise', 'اللغهوالادب', 'لغهوادب', 'فرنسي', 'فرنسيه', 'الفرنسيه', 'اللغهالفرنسيه'],
+  'Philosophie': ['philosophie', 'philo', 'philosophy', 'الفلسفه', 'فلسفه'],
   'Maths': ['maths', 'math', 'mathematiques', 'mathematique', 'mathematics', 'الرياضيات', 'رياضيات', 'حساب'],
   'Arabe': ['arabe', 'arabic', 'languearabe', 'اللغهالعربيه', 'لغهعربيه', 'العربيه', 'عربي', 'عربيه'],
   'Design': ['design', 'التصميم', 'تصميم'],

@@ -22557,25 +22557,67 @@ async function loadTeacherGradesInterfaceData(forceRefresh = false) {
             teacherAssignedPairs = [];
         }
 
-        // Compléter avec les matières réellement présentes dans window.planData pour la section courante
-        if (isAdmin && Array.isArray(window.planData) && window.planData.length > 0) {
-            const clsK = typeof findHKey === 'function' ? findHKey('Classe') : 'Classe';
-            const matK = typeof findHKey === 'function' ? findHKey('Matière') : 'Matière';
-            const localPairs = [];
+        // Pour l'admin, appliquer strictement les matières notées par classe (PEI1-PEI5, DP2)
+        if (isAdmin) {
+            const localClassesSet = new Set(teacherAssignedPairs.map(p => p.classe));
+            if (Array.isArray(window.planData) && window.planData.length > 0) {
+                const clsK = typeof findHKey === 'function' ? findHKey('Classe') : 'Classe';
+                window.planData.forEach(r => {
+                    if (!r || r.isReadOnlyCrossSection) return;
+                    const c = String(r[clsK] || r.Classe || r.classe || '').trim();
+                    if (c && c !== '—' && c !== '-') localClassesSet.add(c);
+                });
+            }
+            const adminClasses = localClassesSet.size > 0
+                ? Array.from(localClassesSet)
+                : getSectionClasses(section);
+
+            const adminPairs = [];
             const seenKeys = new Set();
-            window.planData.forEach(r => {
-                if (!r || r.isReadOnlyCrossSection) return;
-                const c = String(r[clsK] || r.Classe || r.classe || '').trim();
-                const m = String(r[matK] || r['Matière'] || r.matiere || '').trim();
-                if (!c || c === '—' || c === '-' || !m || m === '—' || m === '-') return;
-                const k = `${c.toLowerCase()}|||${m.toLowerCase()}`;
+            const addAdminPair = (c, s) => {
+                const k = `${c.toLowerCase()}|||${s.toLowerCase()}`;
                 if (!seenKeys.has(k)) {
                     seenKeys.add(k);
-                    localPairs.push({ classe: c, subject: m });
+                    adminPairs.push({ classe: c, subject: s });
+                }
+            };
+
+            const fallbackSubjects = (section === 'garcons' || section === 'filles')
+                ? ['Mathématiques', 'Français', 'Anglais', 'Arabe', 'Éducation Islamique', 'SVT', 'Physique-Chimie', 'Histoire-Géo', 'Informatique', 'Sport']
+                : ['Français', 'Mathématiques', 'Anglais', 'Arabe', 'Éducation Islamique', 'Éveil Scientifique', 'Arts Plastiques', 'Sport'];
+
+            adminClasses.forEach(c => {
+                const fixedSubjects = typeof getBulletinGradedSubjectsForClass === 'function'
+                    ? getBulletinGradedSubjectsForClass(c)
+                    : null;
+                if (fixedSubjects && fixedSubjects.length > 0) {
+                    fixedSubjects.forEach(s => addAdminPair(c, s));
+                } else {
+                    const existingForClass = teacherAssignedPairs.filter(p => p.classe === c).map(p => p.subject);
+                    if (existingForClass.length > 0) {
+                        existingForClass.forEach(s => addAdminPair(c, s));
+                    } else if (Array.isArray(window.planData) && window.planData.length > 0) {
+                        const clsK = typeof findHKey === 'function' ? findHKey('Classe') : 'Classe';
+                        const matK = typeof findHKey === 'function' ? findHKey('Matière') : 'Matière';
+                        let foundInPlan = false;
+                        window.planData.forEach(r => {
+                            if (!r || r.isReadOnlyCrossSection) return;
+                            const rc = String(r[clsK] || r.Classe || r.classe || '').trim();
+                            const rm = String(r[matK] || r['Matière'] || r.matiere || '').trim();
+                            if (rc === c && rm && rm !== '—' && rm !== '-') {
+                                foundInPlan = true;
+                                addAdminPair(c, rm);
+                            }
+                        });
+                        if (!foundInPlan) fallbackSubjects.forEach(s => addAdminPair(c, s));
+                    } else {
+                        fallbackSubjects.forEach(s => addAdminPair(c, s));
+                    }
                 }
             });
-            if (localPairs.length > 0) {
-                teacherAssignedPairs = localPairs;
+
+            if (adminPairs.length > 0) {
+                teacherAssignedPairs = adminPairs;
             }
         }
 
@@ -22587,7 +22629,10 @@ async function loadTeacherGradesInterfaceData(forceRefresh = false) {
 
             if (isAdmin) {
                 classes.forEach(c => {
-                    standardSubjects.forEach(s => {
+                    const fixedSubjects = typeof getBulletinGradedSubjectsForClass === 'function'
+                        ? getBulletinGradedSubjectsForClass(c)
+                        : null;
+                    (fixedSubjects || standardSubjects).forEach(s => {
                         teacherAssignedPairs.push({ classe: c, subject: s });
                     });
                 });
@@ -22663,8 +22708,13 @@ function onGradeClassChange(forceRefresh = false) {
         card.classList.toggle('active', card.getAttribute('data-class') === selectedClass);
     });
 
+    const fixedClassSubjects = typeof getBulletinGradedSubjectsForClass === 'function'
+        ? getBulletinGradedSubjectsForClass(selectedClass)
+        : null;
     const matchingSubjects = teacherAssignedPairs.filter(p => p.classe === selectedClass).map(p => p.subject);
-    const uniqueSubjects = Array.from(new Set(matchingSubjects)).sort();
+    const uniqueSubjects = fixedClassSubjects
+        ? fixedClassSubjects.filter(s => matchingSubjects.includes(s))
+        : Array.from(new Set(matchingSubjects)).sort();
 
     let html = '<option value="">-- Sélectionnez une matière --</option>';
     uniqueSubjects.forEach(s => {
@@ -23155,7 +23205,7 @@ const BULLETIN_GRADED_SUBJECTS_BY_CLASS = {
     PEI3: ['Anglais', 'Maths', 'Biologie', 'Arabe', 'L.L', 'IS', 'Phys. Chimie', 'Design'],
     PEI4: ['Anglais', 'Maths', 'Phys. Chimie', 'Arabe', 'L.L', 'IS', 'Biologie', 'Design'],
     PEI5: ['SNT', 'SES', 'L.L', 'Anglais', 'IS', 'Maths', 'Phys. Chimie', 'Biologie', 'Arabe'],
-    DP2:  ['ES', 'SES', 'L.L', 'IS', 'Anglais', 'Maths', 'Biologie', 'Phys. Chimie', 'Arabe']
+    DP2:  ['ES', 'SES', 'Philosophie', 'IS', 'Anglais', 'Maths', 'Biologie', 'Phys. Chimie', 'Arabe']
 };
 
 function getBulletinGradedSubjectsForClass(classe) {
