@@ -4300,6 +4300,7 @@
                         <i class="fas fa-graduation-cap" style="color:#4F46E5;"></i> Classe :
                     </label>
                     <select id="bulletinModalClassSelect" onchange="onBulletinsModalClassChanged()" class="form-control" style="width:100%; padding:10px 12px; border-radius:10px; border:1.5px solid #CBD5E1; font-size:0.9rem; font-weight:600;">
+                        <option value="__ALL_CLASSES__">📚 Toutes les classes (ensemble)</option>
                         <option value="PEI1 Garçons">PEI1 Garçons</option>
                         <option value="PEI2 Garçon">PEI2 Garçon</option>
                         <option value="PEI3 Garçon">PEI3 Garçon</option>
@@ -4324,9 +4325,9 @@
                         <i class="fas fa-file-contract" style="color:#D97706;"></i> Format d'édition A4 :
                     </label>
                     <select id="bulletinModalFormatSelect" class="form-control" style="width:100%; padding:10px 12px; border-radius:10px; border:1.5px solid #CBD5E1; font-size:0.9rem; font-weight:700; color:#1E3A8A; background:#F8FAFC;">
-                        <option value="by_subject" selected>📄 Procès-Verbal par Matière (Les matières sélectionnées se suivent)</option>
-                        <option value="all_subjects_single_page">📊 Relevé Général (Toutes les matières sélectionnées sur 1 page A4)</option>
-                        <option value="by_student">👤 Bulletins Individuels par Élève (1 page A4 par élève)</option>
+                        <option value="by_subject" selected>📄 Par Matière (les matières les unes sous les autres, police 12pt)</option>
+                        <option value="by_student">👤 Bulletins Individuels par Élève (1 page A4 / élève, police 12pt)</option>
+                        <option value="all_subjects_single_page">📋 Fiche Récapitulative par Matière (empilée, police 12pt)</option>
                     </select>
                 </div>
 
@@ -4366,12 +4367,12 @@
             <!-- Encadré explicatif des règles de calcul strictes & barèmes officiels -->
             <div style="background:#F8FAFC; border:1.5px solid #E2E8F0; border-radius:12px; padding:14px 16px; margin-bottom:20px;">
                 <div style="font-weight:700; color:#1E293B; font-size:0.88rem; margin-bottom:6px; display:flex; align-items:center; gap:6px;">
-                    <i class="fas fa-info-circle" style="color:#2563EB;"></i> Système de pondération &amp; barèmes officiels Al-Kawthar :
+                    <i class="fas fa-info-circle" style="color:#2563EB;"></i> Mise en page A4 &amp; Barèmes officiels :
                 </div>
                 <div style="font-size:0.82rem; color:#475569; line-height:1.6;">
-                    • <strong>Barème PEI1 :</strong> Devoirs (HW /20) + Travaux de classe (CW /30) + Évaluation (/20) + Examen (/30) = <strong>Total /100</strong><br>
-                    • <strong>Barème autres classes (PEI2-5, DP1-2) :</strong> Devoirs (HW /20) + Travaux de classe (CW /20) + Évaluation (/30) + Examen (/30) = <strong>Total /100</strong><br>
-                    • <strong>Calcul strict de HW &amp; CW :</strong> Estimation stricte calculée mathématiquement à partir des devoirs attribués/remis et des notes réelles de participation et assiduité.
+                    • <strong>Format épuré (police 12pt) :</strong> matières empilées les unes sous les autres, <strong>uniquement les notes saisies</strong> (sans moyenne ni mention) avec <strong>zone de signature du professeur</strong>.<br>
+                    • <strong>Barème PEI1 :</strong> HW (/20) • CW (/30) • Évaluation (/20) • Examen (/30)<br>
+                    • <strong>Autres classes (PEI2-5, DP2) :</strong> HW (/20) • CW (/20) • Évaluation (/30) • Examen (/30)
                 </div>
             </div>
 
@@ -4383,15 +4384,18 @@
                     Fermer
                 </button>
 
-                <div style="display:flex; gap:10px; flex-wrap:wrap;">
-                    <button type="button" onclick="generateClassBulletins('preview')" class="pro-button" style="background:#4F46E5; color:white; border:none; padding:10px 18px; border-radius:10px; font-weight:700; cursor:pointer; display:inline-flex; align-items:center; gap:6px; box-shadow:0 3px 10px rgba(79,70,229,0.3);">
+                <div style="display:flex; gap:8px; flex-wrap:wrap; justify-content:flex-end;">
+                    <button type="button" onclick="generateClassBulletins('preview')" class="pro-button" style="background:#4F46E5; color:white; border:none; padding:10px 15px; border-radius:10px; font-weight:700; cursor:pointer; display:inline-flex; align-items:center; gap:6px; box-shadow:0 3px 10px rgba(79,70,229,0.3);">
                         <i class="fas fa-eye"></i> <span>Aperçu</span>
                     </button>
-                    <button type="button" onclick="generateClassBulletins('download')" class="pro-button" style="background:#059669; color:white; border:none; padding:10px 18px; border-radius:10px; font-weight:700; cursor:pointer; display:inline-flex; align-items:center; gap:6px; box-shadow:0 3px 10px rgba(5,150,105,0.3);" title="Télécharger le fichier HTML complet imprimable">
-                        <i class="fas fa-file-download"></i> <span>Télécharger HTML (A4)</span>
+                    <button type="button" onclick="generateClassBulletins('download')" class="pro-button" style="background:#059669; color:white; border:none; padding:10px 15px; border-radius:10px; font-weight:700; cursor:pointer; display:inline-flex; align-items:center; gap:6px; box-shadow:0 3px 10px rgba(5,150,105,0.3);" title="Télécharger le fichier HTML A4 imprimable">
+                        <i class="fas fa-file-download"></i> <span>Télécharger HTML</span>
                     </button>
-                    <button type="button" onclick="generateClassBulletins('print')" class="pro-button" style="background:linear-gradient(135deg, #1D4ED8, #2563EB); color:white; border:none; padding:10px 22px; border-radius:10px; font-weight:700; cursor:pointer; display:inline-flex; align-items:center; gap:6px; box-shadow:0 4px 14px rgba(29,78,216,0.35);" title="Ouvrir la boîte d'impression pour enregistrer en PDF A4">
-                        <i class="fas fa-print"></i> <span>Imprimer en PDF A4</span>
+                    <button type="button" onclick="generateAllClassesBulletins('download')" class="pro-button" style="background:#0F766E; color:white; border:none; padding:10px 15px; border-radius:10px; font-weight:700; cursor:pointer; display:inline-flex; align-items:center; gap:6px; box-shadow:0 3px 10px rgba(15,118,110,0.3);" title="Télécharger les bulletins de toutes les classes de la section en un seul fichier HTML A4">
+                        <i class="fas fa-layer-group"></i> <span>Toutes les classes</span>
+                    </button>
+                    <button type="button" onclick="generateClassBulletins('print')" class="pro-button" style="background:linear-gradient(135deg, #1D4ED8, #2563EB); color:white; border:none; padding:10px 18px; border-radius:10px; font-weight:700; cursor:pointer; display:inline-flex; align-items:center; gap:6px; box-shadow:0 4px 14px rgba(29,78,216,0.35);" title="Ouvrir la boîte d'impression pour enregistrer en PDF A4">
+                        <i class="fas fa-print"></i> <span>Imprimer / PDF A4</span>
                     </button>
                 </div>
             </div>

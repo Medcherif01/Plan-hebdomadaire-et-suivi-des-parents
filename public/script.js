@@ -23125,6 +23125,11 @@ async function onBulletinsModalSectionChanged(presetClass, presetSubject) {
     }
 
     classSelect.innerHTML = '';
+    const allOpt = document.createElement('option');
+    allOpt.value = '__ALL_CLASSES__';
+    allOpt.textContent = '📚 Toutes les classes (ensemble)';
+    classSelect.appendChild(allOpt);
+
     classOptions.forEach(c => {
         const opt = document.createElement('option');
         opt.value = c;
@@ -23132,9 +23137,13 @@ async function onBulletinsModalSectionChanged(presetClass, presetSubject) {
         classSelect.appendChild(opt);
     });
 
-    if (presetClass) {
+    if (presetClass === '__ALL_CLASSES__') {
+        classSelect.value = '__ALL_CLASSES__';
+    } else if (presetClass) {
         const matched = classOptions.find(c => c.toLowerCase() === presetClass.toLowerCase() || (typeof isClassMatch === 'function' && isClassMatch(c, presetClass)));
-        if (matched) classSelect.value = matched;
+        classSelect.value = matched || classOptions[0] || '__ALL_CLASSES__';
+    } else {
+        classSelect.value = classOptions[0] || '__ALL_CLASSES__';
     }
 
     await populateBulletinModalSubjects(presetSubject);
@@ -23232,6 +23241,21 @@ async function populateBulletinModalSubjects(presetSubject) {
     const sec = (secSelect?.value || currentSection || 'garcons').toLowerCase();
     const chosenClass = (classSelect?.value || '').trim();
 
+    if (chosenClass === '__ALL_CLASSES__') {
+        if (checkboxesContainer) {
+            checkboxesContainer.innerHTML = `
+                <div style="grid-column:1/-1; background:#ECFDF5; border:1px solid #A7F3D0; color:#065F46; border-radius:8px; padding:10px 12px; font-size:0.84rem; font-weight:600; line-height:1.5;">
+                    <i class="fas fa-layer-group"></i> <strong>Mode Toutes les classes activé :</strong> chaque classe de la section sera générée avec sa propre liste officielle de matières notées (PEI1–PEI5, DP2 avec Philosophie).
+                </div>
+            `;
+        }
+        if (countEl) {
+            countEl.textContent = 'Toutes les classes seront incluses avec leurs matières notées respectives.';
+            countEl.style.color = '#059669';
+        }
+        return;
+    }
+
     if (checkboxesContainer) {
         checkboxesContainer.innerHTML = '<div style="grid-column:1/-1; color:#64748B; font-size:0.82rem; padding:6px;"><i class="fas fa-spinner fa-spin"></i> Chargement des matières notées de la classe...</div>';
     }
@@ -23327,110 +23351,21 @@ async function populateBulletinModalSubjects(presetSubject) {
     }
 }
 
-function buildAllSubjectsSinglePageHTML(data, chosenClass, chosenSemester, section) {
-    const isPei1 = Boolean(data.isPei1);
-    const maxCw = data.maxCw || (isPei1 ? 30 : 20);
-    const maxEval = data.maxEval || (isPei1 ? 20 : 30);
-    const maxHw = 20;
-    const maxExam = 30;
-    const semTitle = chosenSemester === 'S1' ? 'PREMIER SEMESTRE' : 'DEUXIÈME SEMESTRE';
-    const sectionTitle = section === 'garcons' ? 'Section Garçons 👦' : (section === 'filles' ? 'Section Filles 👧' : (section === 'primaire' ? 'Section Primaire 🎒' : 'Section Maternelle 🧸'));
-
-    const students = Array.isArray(data.students) ? [...data.students] : [];
-    // Récupérer la liste complète des matières
-    let subjects = (Array.isArray(data.subjects) && data.subjects.length > 0)
-      ? [...data.subjects]
-      : ((Array.isArray(data.standardSubjects) && data.standardSubjects.length > 0)
-        ? [...data.standardSubjects]
-        : (Array.isArray(data.subjectSheets) ? data.subjectSheets.map(s => s.subject) : []));
-
-    if (subjects.length === 0 && students.length > 0 && Array.isArray(students[0].subjects)) {
-      subjects = students[0].subjects.map(s => s.subject);
-    }
-    if (subjects.length === 0) {
-      subjects = getBulletinGradedSubjectsForClass(chosenClass) || ['Français', 'Mathématiques', 'Anglais', 'SVT', 'Physique-Chimie', 'Histoire-Géo', 'Arabe', 'Éducation Islamique'];
-    }
-
-    // Récupérer le nom de l'enseignant par matière depuis subjectSheets
-    const subjectTeacherMap = {};
-    if (Array.isArray(data.subjectSheets)) {
-      data.subjectSheets.forEach(s => {
-        if (s.subject && s.teacher) subjectTeacherMap[s.subject] = s.teacher;
-      });
-    }
-
-    // Calculer les moyennes et rangs par élève
-    students.forEach(st => {
-      let sumNotes = 0;
-      let countNotes = 0;
-      subjects.forEach(subj => {
-        const entry = (st.subjects || []).find(s => s.subject === subj || (typeof isEquivalentSubject === 'function' && isEquivalentSubject(s.subject, subj)));
-        if (entry && typeof entry.total === 'number') {
-          sumNotes += entry.total;
-          countNotes++;
-        }
-      });
-      st._calculatedTotal = Math.round(sumNotes * 10) / 10;
-      st._calculatedAverage = countNotes > 0 ? Math.round((sumNotes / countNotes) * 10) / 10 : (st.generalAverage || 0);
-    });
-
-    // Calcul du rang par moyenne générale décroissante sans altérer l'ordre alphabétique
-    const rankedStudents = [...students].sort((a, b) => (Number(b._calculatedAverage) || 0) - (Number(a._calculatedAverage) || 0));
-    rankedStudents.forEach((st, idx) => {
-      st._calculatedRank = (Number(st._calculatedAverage) || 0) > 0 ? (idx + 1) : '';
-    });
-    // Toujours classer les noms des élèves par ordre alphabétique strict (A -> Z)
-    students.sort((a, b) => String(a.studentName || '').trim().localeCompare(String(b.studentName || '').trim(), 'fr', { sensitivity: 'base', numeric: true }));
-
-    // Statistiques par matière (moyenne de classe, min, max, taux de réussite)
-    const subjectStats = {};
-    subjects.forEach(subj => {
-      const grades = [];
-      students.forEach(st => {
-        const entry = (st.subjects || []).find(s => s.subject === subj || (typeof isEquivalentSubject === 'function' && isEquivalentSubject(s.subject, subj)));
-        if (entry && typeof entry.total === 'number') {
-          grades.push(entry.total);
-        }
-      });
-      const avg = grades.length > 0 ? (grades.reduce((a, b) => a + b, 0) / grades.length).toFixed(1) : '—';
-      const max = grades.length > 0 ? Math.max(...grades) : '—';
-      const min = grades.length > 0 ? Math.min(...grades) : '—';
-      const successCount = grades.filter(g => g >= 50).length;
-      const rate = grades.length > 0 ? Math.round((successCount / grades.length) * 100) : 0;
-      subjectStats[subj] = { avg, max, min, rate, count: grades.length };
-    });
-
-    // Statistiques globales de classe
-    const allAverages = students.map(s => s._calculatedAverage).filter(a => a > 0);
-    const classGeneralAvg = allAverages.length > 0 ? (allAverages.reduce((a, b) => a + b, 0) / allAverages.length).toFixed(1) : '—';
-    const classMaxAvg = allAverages.length > 0 ? Math.max(...allAverages).toFixed(1) : '—';
-    const classMinAvg = allAverages.length > 0 ? Math.min(...allAverages).toFixed(1) : '—';
-    const classSuccessCount = students.filter(s => s._calculatedAverage >= 50).length;
-    const classSuccessRate = students.length > 0 ? Math.round((classSuccessCount / students.length) * 100) : 0;
-
-    const printDate = new Date().toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric' });
-
-    let html = `<!DOCTYPE html>
-<html lang="fr" dir="ltr">
-<head>
-    <meta charset="UTF-8">
-    <title>Procès-Verbal &amp; Relevé Général des Notes A4 — Classe ${escapeHtml(chosenClass)} (${escapeHtml(chosenSemester)})</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&family=Amiri:wght@400;700&display=swap" rel="stylesheet">
-    <style>
+function getCleanBulletinA4Styles() {
+    return `
         @page {
-            size: A4 landscape;
-            margin: 3mm 4mm;
+            size: A4 portrait;
+            margin: 12mm 12mm;
         }
         * { box-sizing: border-box; }
         body {
-            font-family: 'Poppins', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            font-family: 'Poppins', Arial, Helvetica, sans-serif;
             color: #0F172A;
             background: #F1F5F9;
             margin: 0;
-            padding: 8px;
-            font-size: 8px;
+            padding: 14px;
+            font-size: 12pt;
+            line-height: 1.35;
             -webkit-print-color-adjust: exact;
             print-color-adjust: exact;
         }
@@ -23438,1248 +23373,551 @@ function buildAllSubjectsSinglePageHTML(data, chosenClass, chosenSemester, secti
             position: sticky;
             top: 0;
             z-index: 1000;
-            background: white;
-            padding: 10px 18px;
+            background: #FFFFFF;
+            padding: 12px 18px;
             border-radius: 10px;
-            box-shadow: 0 4px 15px rgba(0,0,0,0.08);
+            box-shadow: 0 4px 16px rgba(15, 23, 42, 0.1);
             display: flex;
             justify-content: space-between;
             align-items: center;
-            margin-bottom: 10px;
+            flex-wrap: wrap;
+            gap: 10px;
+            margin: 0 auto 18px auto;
             border: 1px solid #CBD5E1;
+            max-width: 210mm;
+        }
+        .no-print-title {
+            font-size: 12pt;
+            font-weight: 700;
+            color: #1E3A8A;
+        }
+        .no-print-sub {
+            font-size: 10pt;
+            color: #475569;
+            margin-top: 2px;
+        }
+        .no-print-actions {
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
         }
         .btn-action-print {
-            background: linear-gradient(135deg, #1D4ED8, #2563EB);
-            color: white;
+            background: #1E3A8A;
+            color: #FFFFFF;
             border: none;
-            padding: 8px 16px;
+            padding: 9px 16px;
             border-radius: 8px;
             font-weight: 700;
             cursor: pointer;
-            display: inline-flex;
-            align-items: center;
-            gap: 6px;
-            font-size: 11px;
-            box-shadow: 0 2px 8px rgba(29,78,216,0.3);
+            font-size: 11pt;
         }
         .btn-action-download {
             background: #059669;
-            color: white;
+            color: #FFFFFF;
             border: none;
-            padding: 8px 16px;
+            padding: 9px 16px;
             border-radius: 8px;
             font-weight: 700;
             cursor: pointer;
-            display: inline-flex;
-            align-items: center;
-            gap: 6px;
-            font-size: 11px;
-            box-shadow: 0 2px 8px rgba(5,150,105,0.3);
+            font-size: 11pt;
         }
-        .master-page-a4 {
-            background: white;
-            border: 1.5px solid #CBD5E1;
+        .bulletin-class-block {
+            max-width: 210mm;
+            margin: 0 auto 24px auto;
+        }
+        .bulletin-class-block.page-break-before {
+            page-break-before: always;
+            break-before: page;
+        }
+        .bulletin-sheet {
+            background: #FFFFFF;
+            border: 1px solid #CBD5E1;
             border-radius: 6px;
-            padding: 3mm 4mm;
-            margin: 0 auto;
-            width: 100%;
-            max-width: 291mm;
-            box-shadow: 0 4px 15px rgba(0,0,0,0.06);
+            padding: 16px 18px;
+            margin: 0 auto 22px auto;
+            max-width: 210mm;
+            box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
+        }
+        .bulletin-sheet.student-page {
+            min-height: 270mm;
             display: flex;
             flex-direction: column;
             justify-content: space-between;
-            page-break-inside: avoid;
-            page-break-after: avoid;
-            break-after: avoid;
+            page-break-after: always;
+            break-after: page;
+        }
+        .bulletin-sheet.student-page:last-child {
+            page-break-after: auto;
+            break-after: auto;
         }
         .school-header {
             display: flex;
             align-items: center;
             justify-content: space-between;
-            border-bottom: 1.5px solid #1E3A8A;
-            padding-bottom: 3px;
-            margin-bottom: 4px;
+            gap: 12px;
+            border-bottom: 2px solid #1E3A8A;
+            padding-bottom: 10px;
+            margin-bottom: 16px;
+        }
+        .school-logo {
+            width: 56px;
+            height: 56px;
+            object-fit: contain;
+            flex-shrink: 0;
+        }
+        .school-header-center {
+            text-align: center;
+            flex: 1;
         }
         .school-title-fr {
-            font-size: 12px;
+            font-size: 14pt;
             font-weight: 800;
             color: #1E3A8A;
             margin: 0;
-            letter-spacing: 0.3px;
+            line-height: 1.25;
         }
         .school-title-ar {
             font-family: 'Amiri', serif;
-            font-size: 13px;
+            font-size: 14pt;
             font-weight: 700;
             color: #1E3A8A;
             direction: rtl;
+            line-height: 1.25;
         }
-        .doc-title-badge {
-            font-size: 10.5px;
-            font-weight: 800;
-            color: #1E40AF;
-            letter-spacing: 0.4px;
-            text-transform: uppercase;
-        }
-        .doc-sub {
-            font-size: 8px;
-            font-weight: 700;
-            color: #475569;
-            margin-top: 1px;
-        }
-        .master-table {
-            width: 100%;
-            border-collapse: collapse;
-            font-size: 7.8px;
-            margin-bottom: 4px;
-        }
-        .master-table th {
-            background: #1E3A8A;
-            color: white;
-            font-weight: 700;
-            padding: 2.5px 2px;
-            border: 1px solid #1E3A8A;
-            text-align: center;
-            vertical-align: middle;
-            line-height: 1.1;
-        }
-        .master-table th.th-student {
-            text-align: left;
-            padding-left: 5px;
-            width: 135px;
-        }
-        .master-table th .th-teacher {
-            display: block;
-            font-size: 6px;
-            font-weight: 500;
-            color: #BFDBFE;
-            margin-top: 1px;
-            max-width: 80px;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-        }
-        .master-table td {
-            border: 1px solid #CBD5E1;
-            padding: 2px 2px;
-            text-align: center;
-            vertical-align: middle;
-            line-height: 1.15;
-        }
-        .master-table td.td-student {
-            text-align: left;
-            padding-left: 5px;
-            font-weight: 700;
-            color: #1E293B;
-            white-space: nowrap;
-        }
-        .master-table tr:nth-child(even) td:not(.total-col):not(.avg-col):not(.rank-col) {
-            background: #F8FAFC;
-        }
-        .grade-pill {
-            display: inline-block;
-            padding: 1px 3.5px;
-            border-radius: 3px;
-            font-weight: 700;
-            font-size: 7.5px;
-        }
-        .grade-high { background: #ECFDF5; color: #047857; }
-        .grade-good { background: #EFF6FF; color: #1D4ED8; }
-        .grade-pass { background: #FEF3C7; color: #B45309; }
-        .grade-low { background: #FEF2F2; color: #B91C1C; font-weight: 800; }
-        .total-col {
-            font-weight: 700;
+        .doc-subtitle {
+            font-size: 11.5pt;
+            font-weight: 600;
             color: #334155;
-            background: #F1F5F9;
+            margin-top: 4px;
         }
-        .avg-col {
+        .class-badge {
+            border: 1.5px solid #1E3A8A;
+            color: #1E3A8A;
+            background: #F8FAFC;
+            font-weight: 800;
+            font-size: 11.5pt;
+            padding: 6px 12px;
+            border-radius: 6px;
+            text-align: center;
+            white-space: nowrap;
+        }
+        .subjects-stack {
+            display: block;
+            width: 100%;
+        }
+        .subject-block {
+            background: #FFFFFF;
+            border: 1.5px solid #CBD5E1;
+            border-radius: 6px;
+            padding: 14px 16px;
+            margin-bottom: 24px;
+            page-break-inside: avoid;
+            break-inside: avoid;
+        }
+        .subject-block.allow-break {
+            page-break-inside: auto;
+            break-inside: auto;
+        }
+        .subject-block-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 8px;
+            padding-bottom: 8px;
+            margin-bottom: 10px;
+            border-bottom: 2px solid #1E3A8A;
+            font-size: 12pt;
+        }
+        .subject-block-title {
+            font-size: 13.5pt;
             font-weight: 800;
             color: #1E3A8A;
-            background: #EEF2FF;
-            font-size: 8px;
         }
-        .rank-col {
-            font-weight: 800;
-            color: #1D4ED8;
-            background: #EFF6FF;
+        .subject-block-meta {
+            font-size: 11.5pt;
+            color: #334155;
+            font-weight: 600;
         }
-        .mention-col {
-            font-size: 7px;
-            font-weight: 700;
-            color: #475569;
-            text-align: left;
-            padding-left: 4px;
-            white-space: nowrap;
-        }
-        .stats-summary-row {
-            display: grid;
-            grid-template-columns: repeat(5, 1fr);
-            gap: 5px;
-            margin-bottom: 4px;
-        }
-        .stat-card-mini {
+        .student-banner {
             background: #F8FAFC;
-            border: 1px solid #CBD5E1;
-            border-radius: 4px;
-            padding: 2px 5px;
+            border: 1.5px solid #CBD5E1;
+            border-radius: 6px;
+            padding: 10px 14px;
+            margin-bottom: 14px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 8px;
+            font-size: 12pt;
+        }
+        .student-banner strong {
+            color: #0F172A;
+        }
+        .grades-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 12pt;
+            background: #FFFFFF;
+        }
+        .grades-table thead {
+            display: table-header-group;
+        }
+        .grades-table tr {
+            page-break-inside: avoid;
+            break-inside: avoid;
+        }
+        .grades-table th {
+            background: #1E3A8A;
+            color: #FFFFFF;
+            font-weight: 700;
+            padding: 8px 9px;
+            border: 1px solid #1E3A8A;
+            text-align: center;
+            font-size: 11.5pt;
+            line-height: 1.25;
+        }
+        .grades-table th.col-left,
+        .grades-table td.col-left {
+            text-align: left;
+            padding-left: 10px;
+        }
+        .grades-table td {
+            border: 1px solid #94A3B8;
+            padding: 7px 9px;
+            text-align: center;
+            vertical-align: middle;
+            font-size: 12pt;
+            color: #0F172A;
+            height: 36px;
+        }
+        .grades-table tbody tr:nth-child(even) td {
+            background: #F8FAFC;
+        }
+        .grades-table td.col-name {
+            text-align: left;
+            padding-left: 10px;
+            font-weight: 600;
+        }
+        .grades-table td.col-sig {
+            min-width: 135px;
+            width: 155px;
+        }
+        .prof-signature-bar {
+            margin-top: 14px;
+            padding: 12px 14px;
+            border: 1.5px dashed #64748B;
+            border-radius: 6px;
+            background: #F8FAFC;
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-end;
+            gap: 16px;
+            min-height: 68px;
+            font-size: 12pt;
+            page-break-inside: avoid;
+            break-inside: avoid;
+        }
+        .prof-signature-label {
+            font-weight: 700;
+            color: #1E293B;
+        }
+        .prof-signature-line {
+            font-size: 11.5pt;
+            color: #334155;
+            min-width: 240px;
+            border-bottom: 1.5px solid #334155;
+            padding-bottom: 3px;
             text-align: center;
         }
-        .stat-label-mini {
-            font-size: 6.5px;
-            font-weight: 700;
-            color: #64748B;
-            text-transform: uppercase;
-        }
-        .stat-val-mini {
-            font-size: 9px;
-            font-weight: 800;
-            margin-top: 1px;
-        }
-        .signatures-row {
+        .student-footer-signatures {
             display: grid;
-            grid-template-columns: repeat(3, 1fr);
-            gap: 6px;
-            padding-top: 3px;
-            border-top: 1px solid #CBD5E1;
+            grid-template-columns: 1fr 1fr;
+            gap: 16px;
+            margin-top: 20px;
+            padding-top: 12px;
+            border-top: 1.5px solid #CBD5E1;
+            page-break-inside: avoid;
+            break-inside: avoid;
         }
-        .sig-box {
-            border: 1px dashed #94A3B8;
-            border-radius: 4px;
-            padding: 3px 6px;
-            height: 34px;
-            font-size: 7.5px;
+        .footer-sig-box {
+            border: 1.5px dashed #64748B;
+            border-radius: 6px;
+            padding: 10px 14px;
+            min-height: 80px;
+            font-size: 11.5pt;
             font-weight: 700;
-            color: #475569;
+            color: #334155;
             display: flex;
             flex-direction: column;
             justify-content: space-between;
         }
+        .empty-note {
+            font-size: 12pt;
+            color: #64748B;
+            text-align: center;
+            padding: 18px;
+            border: 1px dashed #CBD5E1;
+            border-radius: 6px;
+        }
         @media print {
             body {
-                background: white !important;
+                background: #FFFFFF !important;
                 padding: 0 !important;
                 margin: 0 !important;
+                font-size: 12pt !important;
             }
-            .no-print-bar { display: none !important; }
-            .master-page-a4 {
-                box-shadow: none !important;
-                border: none !important;
-                margin: 0 !important;
-                padding: 1.5mm 2mm !important;
-                width: 100% !important;
+            .no-print-bar {
+                display: none !important;
+            }
+            .bulletin-class-block {
                 max-width: none !important;
-                page-break-inside: avoid !important;
-                page-break-after: avoid !important;
-                break-after: avoid !important;
+                margin: 0 !important;
+            }
+            .bulletin-sheet {
+                border: none !important;
+                box-shadow: none !important;
+                border-radius: 0 !important;
+                padding: 0 !important;
+                margin: 0 0 18px 0 !important;
+                max-width: none !important;
+            }
+            .bulletin-sheet.student-page {
+                min-height: auto !important;
+                margin: 0 !important;
+            }
+            .subject-block {
+                border: 1px solid #64748B !important;
             }
         }
-    </style>
-</head>
-<body>
-    <div class="no-print-bar">
-        <div>
-            <strong style="font-size:13px; color:#1E3A8A;">Procès-Verbal &amp; Relevé Général A4 — Classe : ${escapeHtml(chosenClass)} (${escapeHtml(chosenSemester)})</strong>
-            <span style="color:#059669; font-weight:700; font-size:12px; margin-left:12px;">🌟 Ordre Alphabétique (A-Z) • Marges A4 minimales (${students.length} élèves)</span>
-        </div>
-        <div style="display:flex; gap:10px;">
-            <button type="button" class="btn-action-download" onclick="downloadBulletinsStandalone()">
-                📥 Télécharger HTML (A4)
-            </button>
-            <button type="button" class="btn-action-print" onclick="window.print()">
-                🖨️ Imprimer la Feuille A4 (PDF)
-            </button>
-        </div>
-    </div>
-
-    <div class="master-page-a4">
-        <div>
-            <!-- EN-TÊTE ÉTABLISSEMENT & CLASSE -->
-            <div class="school-header">
-                <div>
-                    <h1 class="school-title-fr">ÉCOLE BILINGUE AL-KAWTHAR</h1>
-                    <div style="font-size:7.5px; color:#64748B; font-style:italic;">Excellence &amp; Rigueur Pédagogique</div>
-                    <div style="font-size:8px; font-weight:800; color:#2563EB; margin-top:1px;">${escapeHtml(sectionTitle)}</div>
-                </div>
-
-                <div style="text-align:center;">
-                    <div class="doc-title-badge">PROCÈS-VERBAL &amp; RELEVÉ GÉNÉRAL DES NOTES</div>
-                    <div class="doc-sub">
-                        CLASSE : <strong style="color:#1E3A8A; font-size:9px;">${escapeHtml(chosenClass)}</strong> &bull;
-                        SEMESTRE : <strong style="color:#1E3A8A; font-size:9px;">${escapeHtml(semTitle)}</strong> &bull;
-                        ANNÉE SCOLAIRE : <strong>2025-2026</strong>
-                    </div>
-                </div>
-
-                <div style="text-align:right;">
-                    <div class="school-title-ar">مدرسة الكوثر ثنائية اللغة</div>
-                    <div style="font-size:7.5px; color:#475569; margin-top:1px;">Édition : <strong>${printDate}</strong></div>
-                    <div style="font-size:7.5px; color:#1E3A8A; font-weight:700;">Effectif : <strong>${students.length} Élève(s)</strong></div>
-                </div>
-            </div>
-
-            <!-- TABLEAU GÉNÉRAL DES NOTES : TOUTES LES MATIÈRES RÉUNIES -->
-            <table class="master-table">
-                <thead>
-                    <tr>
-                        <th style="width:22px;">N°</th>
-                        <th class="th-student">Nom &amp; Prénom de l'Élève (A-Z)</th>
-                        ${subjects.map(s => {
-                            const t = subjectTeacherMap[s] || '';
-                            return `<th>${escapeHtml(s)}${t ? `<span class="th-teacher">${escapeHtml(t)}</span>` : ''}</th>`;
-                        }).join('')}
-                        <th style="width:40px; background:#1E40AF;">Total</th>
-                        <th style="width:42px; background:#1E3A8A;">Moyenne</th>
-                        <th style="width:28px; background:#0284C7;">Rang</th>
-                        <th style="width:72px; background:#334155; text-align:left; padding-left:4px;">Mention</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    ${students.map((st, idx) => {
-                        return `
-                        <tr>
-                            <td style="font-weight:700; color:#64748B;">${idx + 1}</td>
-                            <td class="td-student">${escapeHtml(st.studentName)}</td>
-                            ${subjects.map(subj => {
-                                const entry = (st.subjects || []).find(s => s.subject === subj || (typeof isEquivalentSubject === 'function' && isEquivalentSubject(s.subject, subj)));
-                                const numVal = (entry && entry.total !== '' && entry.total !== null && entry.total !== undefined) ? Number(entry.total) : 0;
-                                const hasVal = Number.isFinite(numVal) && numVal > 0;
-                                if (!hasVal) return `<td></td>`;
-                                let pillCls = 'grade-pass';
-                                if (numVal >= 80) pillCls = 'grade-high';
-                                else if (numVal >= 65) pillCls = 'grade-good';
-                                else if (numVal >= 50) pillCls = 'grade-pass';
-                                else pillCls = 'grade-low';
-                                return `<td><span class="grade-pill ${pillCls}">${numVal}</span></td>`;
-                            }).join('')}
-                            <td class="total-col">${st._calculatedTotal > 0 ? st._calculatedTotal : ''}</td>
-                            <td class="avg-col">${st._calculatedAverage > 0 ? st._calculatedAverage : ''}</td>
-                            <td class="rank-col">${st._calculatedAverage > 0 && st._calculatedRank ? `${st._calculatedRank}<sup>${st._calculatedRank === 1 ? 'er' : 'e'}</sup>` : ''}</td>
-                            <td class="mention-col">${st._calculatedAverage > 0 ? escapeHtml(st.mention || '') : ''}</td>
-                        </tr>
-                        `;
-                    }).join('')}
-                    <!-- LIGNE RÉCAPITULATIVE : MOYENNE DE LA CLASSE PAR MATIÈRE -->
-                    <tr style="background:#F1F5F9; font-weight:800; border-top:2px solid #1E3A8A;">
-                        <td colspan="2" style="text-align:right; padding-right:8px; color:#1E3A8A; font-weight:800;">
-                            MOYENNE DE LA CLASSE :
-                        </td>
-                        ${subjects.map(subj => {
-                            const stat = subjectStats[subj];
-                            return `<td style="font-weight:800; color:#1E3A8A; background:#EEF2FF;">${stat?.avg || '—'}</td>`;
-                        }).join('')}
-                        <td class="total-col">—</td>
-                        <td class="avg-col" style="font-size:9px; color:#1E40AF;">${classGeneralAvg}</td>
-                        <td class="rank-col">—</td>
-                        <td class="mention-col" style="font-weight:800; color:#059669;">${classSuccessRate}% Réussite</td>
-                    </tr>
-                </tbody>
-            </table>
-        </div>
-
-        <div>
-            <!-- STATISTIQUES GLOBALES DE LA CLASSE -->
-            <div class="stats-summary-row">
-                <div class="stat-card-mini">
-                    <div class="stat-label-mini">Effectif Total</div>
-                    <div class="stat-val-mini" style="color:#1E3A8A;">${students.length} Élèves</div>
-                </div>
-                <div class="stat-card-mini">
-                    <div class="stat-label-mini">Moyenne Générale Classe</div>
-                    <div class="stat-val-mini" style="color:#1D4ED8;">${classGeneralAvg} / 100</div>
-                </div>
-                <div class="stat-card-mini">
-                    <div class="stat-label-mini">Plus Forte Moyenne</div>
-                    <div class="stat-val-mini" style="color:#059669;">${classMaxAvg} / 100</div>
-                </div>
-                <div class="stat-card-mini">
-                    <div class="stat-label-mini">Plus Faible Moyenne</div>
-                    <div class="stat-val-mini" style="color:#DC2626;">${classMinAvg} / 100</div>
-                </div>
-                <div class="stat-card-mini">
-                    <div class="stat-label-mini">Taux de Réussite (≥50%)</div>
-                    <div class="stat-val-mini" style="color:#7C3AED;">${classSuccessRate}% (${classSuccessCount}/${students.length})</div>
-                </div>
-            </div>
-
-            <!-- CADRES DES SIGNATURES OFFICIELLES -->
-            <div class="signatures-row">
-                <div class="sig-box">
-                    <span>Le Conseil des Professeurs :</span>
-                    <span style="font-size:7px; color:#64748B;">Émargement des enseignants</span>
-                </div>
-                <div class="sig-box">
-                    <span>Le Superviseur Pédagogique :</span>
-                    <span style="font-size:7px; color:#64748B;">Visa et validation de conformité</span>
-                </div>
-                <div class="sig-box">
-                    <span>La Direction de l'Établissement :</span>
-                    <span style="font-size:7px; color:#64748B;">(Cachet officiel &amp; Signature)</span>
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <script>
-        function downloadBulletinsStandalone() {
-            const blob = new Blob([document.documentElement.outerHTML], { type: 'text/html;charset=utf-8' });
-            const a = document.createElement('a');
-            a.href = URL.createObjectURL(blob);
-            a.download = 'Releve_General_Toutes_Matieres_A4_${chosenClass}_${chosenSemester}.html';
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
-        }
-    </script>
-</body>
-</html>`;
-
-    return html;
+    `;
 }
 
-function buildClassBulletinsHTML(data, chosenClass, chosenSemester, section, chosenSubject, format) {
+function getBulletinLogoUrl() {
+    try {
+        if (typeof window !== 'undefined' && window.location && window.location.origin && window.location.origin.startsWith('http')) {
+            return `${window.location.origin}/logo-alkawthar.svg`;
+        }
+    } catch (e) {}
+    return '/logo-alkawthar.svg';
+}
+
+function formatCleanEnteredGrade(val) {
+    if (val === '' || val === null || val === undefined) return '';
+    const num = Number(val);
+    if (!Number.isFinite(num) || num <= 0) return '';
+    return String(num);
+}
+
+function buildCleanSubjectStackedSectionHTML(data, chosenClass, chosenSemester, section, chosenSubject) {
     const isPei1 = Boolean(data.isPei1 || String(chosenClass).toUpperCase().includes('PEI1'));
     const maxCw = data.maxCw || (isPei1 ? 30 : 20);
     const maxEval = data.maxEval || (isPei1 ? 20 : 30);
     const maxHw = 20;
     const maxExam = 30;
-    const semTitle = chosenSemester === 'S1' ? 'PREMIER SEMESTRE' : 'DEUXIÈME SEMESTRE';
-    const sectionBadge = section === 'garcons' ? 'GARÇONS' : (section === 'filles' ? 'FILLES' : (section === 'primaire' ? 'PRIMAIRE' : 'MATERNELLE'));
-    const sectionTitle = section === 'garcons' ? 'Section Garçons' : (section === 'filles' ? 'Section Filles' : (section === 'primaire' ? 'Section Primaire' : 'Section Maternelle'));
+    const semLabel = chosenSemester === 'S1' ? 'Semestre 1' : 'Semestre 2';
+    const sectionLabel = section === 'garcons' ? 'Section Garçons' : (section === 'filles' ? 'Section Filles' : (section === 'primaire' ? 'Section Primaire' : 'Section Maternelle'));
+    const logoUrl = getBulletinLogoUrl();
 
-    // Si l'admin a choisi le Relevé Général sur 1 seule page A4 (toutes les matières cochées en colonnes)
-    if (format === 'all_subjects_single_page') {
-        return buildAllSubjectsSinglePageHTML(data, chosenClass, chosenSemester, section);
-    }
+    const subjectSheets = Array.isArray(data.subjectSheets) ? data.subjectSheets : [];
+    const sheetsToRender = (chosenSubject && chosenSubject !== 'all')
+        ? subjectSheets.filter(s => s.subject.toLowerCase() === chosenSubject.toLowerCase() || (typeof isEquivalentSubject === 'function' && isEquivalentSubject(s.subject, chosenSubject)))
+        : subjectSheets;
+    const effectiveSheets = sheetsToRender.length > 0 ? sheetsToRender : subjectSheets;
 
-    // FORMAT PAR DÉFAUT & PRINCIPAL : Les matières sélectionnées se suivent en grille compacte A4 (marge minimale, max 2 pages par classe)
-    if (format !== 'by_student') {
-        const subjectSheets = Array.isArray(data.subjectSheets) ? data.subjectSheets : [];
-        const sheetsToRender = (chosenSubject && chosenSubject !== 'all')
-          ? subjectSheets.filter(s => s.subject.toLowerCase() === chosenSubject.toLowerCase() || (typeof isEquivalentSubject === 'function' && isEquivalentSubject(s.subject, chosenSubject)))
-          : subjectSheets;
-
-        const effectiveSheets = sheetsToRender.length > 0 ? sheetsToRender : subjectSheets;
-        const useTwoCols = effectiveSheets.length > 1;
-
-        let html = `<!DOCTYPE html>
-<html lang="fr" dir="ltr">
-<head>
-    <meta charset="UTF-8">
-    <title>Procès-Verbal &amp; Bulletin des Notes par Matière — Classe ${escapeHtml(chosenClass)} (${escapeHtml(chosenSemester)})</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&family=Amiri:wght@400;700&display=swap" rel="stylesheet">
-    <style>
-        @page {
-            size: A4 portrait;
-            margin: 3mm 4mm;
-        }
-        * { box-sizing: border-box; }
-        body {
-            font-family: 'Poppins', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-            color: #0F172A;
-            background: #F1F5F9;
-            margin: 0;
-            padding: 8px;
-            font-size: 8px;
-            -webkit-print-color-adjust: exact;
-            print-color-adjust: exact;
-        }
-        .no-print-bar {
-            position: sticky;
-            top: 0;
-            z-index: 1000;
-            background: white;
-            padding: 10px 16px;
-            border-radius: 10px;
-            box-shadow: 0 4px 15px rgba(0,0,0,0.08);
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 10px;
-            border: 1px solid #CBD5E1;
-            max-width: 210mm;
-            margin-left: auto;
-            margin-right: auto;
-        }
-        .btn-action-print {
-            background: linear-gradient(135deg, #102A71, #1D4ED8);
-            color: white;
-            border: none;
-            padding: 8px 16px;
-            border-radius: 8px;
-            font-weight: 700;
-            cursor: pointer;
-            display: inline-flex;
-            align-items: center;
-            gap: 6px;
-            font-size: 11.5px;
-            box-shadow: 0 2px 8px rgba(16,42,113,0.3);
-        }
-        .btn-action-download {
-            background: #059669;
-            color: white;
-            border: none;
-            padding: 8px 16px;
-            border-radius: 8px;
-            font-weight: 700;
-            cursor: pointer;
-            display: inline-flex;
-            align-items: center;
-            gap: 6px;
-            font-size: 11.5px;
-            box-shadow: 0 2px 8px rgba(5,150,105,0.3);
-        }
-        .master-doc-container {
-            background: white;
-            border: 1px solid #CBD5E1;
-            border-radius: 6px;
-            padding: 3mm 4mm;
-            margin: 0 auto 10px auto;
-            max-width: 210mm;
-            box-shadow: 0 4px 15px rgba(0,0,0,0.05);
-        }
-        .school-header {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            border-bottom: 1.5px solid #102A71;
-            padding-bottom: 4px;
-            margin-bottom: 6px;
-        }
-        .school-logo-img {
-            width: 42px;
-            height: 42px;
-            border-radius: 50%;
-            object-fit: contain;
-        }
-        .school-header-center {
-            text-align: center;
-            flex: 1;
-            padding: 0 8px;
-        }
-        .school-title-fr {
-            font-size: 12.5px;
-            font-weight: 800;
-            color: #102A71;
-            margin: 0;
-            letter-spacing: 0.3px;
-            line-height: 1.15;
-        }
-        .school-title-ar {
-            font-family: 'Amiri', serif;
-            font-size: 13px;
-            font-weight: 700;
-            color: #102A71;
-            direction: rtl;
-            line-height: 1.1;
-        }
-        .doc-title-badge {
-            font-size: 9.5px;
-            font-weight: 800;
-            color: #102A71;
-            margin-top: 1px;
-            letter-spacing: 0.3px;
-            text-transform: uppercase;
-        }
-        .doc-sub {
-            font-size: 8px;
-            font-weight: 600;
-            color: #475569;
-            margin-top: 1px;
-        }
-        .badge-section-box {
-            border: 1.5px solid #102A71;
-            color: #102A71;
-            font-weight: 800;
-            font-size: 9.5px;
-            padding: 3px 8px;
-            border-radius: 4px;
-            letter-spacing: 0.5px;
-            text-transform: uppercase;
-            display: inline-block;
-            background: #F8FAFC;
-        }
-        .subjects-grid {
-            display: grid;
-            grid-template-columns: ${useTwoCols ? 'repeat(2, minmax(0, 1fr))' : '1fr'};
-            gap: 5px;
-            align-items: start;
-        }
-        .subject-card {
-            background: white;
-            border: 1px solid #CBD5E1;
-            border-radius: 5px;
-            padding: 4px 5px;
-            margin-bottom: 0;
-            page-break-inside: avoid;
-            break-inside: avoid;
-        }
-        .subject-card-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            flex-wrap: wrap;
-            gap: 4px;
-            font-size: 7.8px;
-            color: #1E293B;
-            margin-bottom: 3px;
-            padding-bottom: 2px;
-            border-bottom: 1px solid #E2E8F0;
-            line-height: 1.15;
-        }
-        .subject-card-header strong {
-            color: #0F172A;
-        }
-        .subject-card-header .subject-title {
-            color: #1D4ED8;
-            font-size: 8.8px;
-            font-weight: 800;
-        }
-        .bareme-pill {
-            background: #EFF6FF;
-            border: 1px solid #BFDBFE;
-            border-radius: 3px;
-            padding: 1.5px 5px;
-            font-size: 6.8px;
-            color: #1E40AF;
-            font-weight: 600;
-            margin-bottom: 3px;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            line-height: 1.1;
-        }
-        .grades-table {
-            width: 100%;
-            border-collapse: collapse;
-            font-size: ${useTwoCols ? '7.2px' : '8.5px'};
-        }
-        .grades-table th {
-            background: #102A71;
-            color: white;
-            font-weight: 700;
-            padding: 2px 2px;
-            border: 1px solid #102A71;
-            text-align: center;
-            line-height: 1.1;
-        }
-        .grades-table th.col-name {
-            text-align: left;
-            padding-left: 4px;
-        }
-        .grades-table td {
-            border: 1px solid #CBD5E1;
-            padding: 1.4px 2px;
-            text-align: center;
-            line-height: 1.12;
-        }
-        .grades-table td.col-name {
-            text-align: left;
-            padding-left: 4px;
-            font-weight: 700;
-            color: #0F172A;
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            max-width: ${useTwoCols ? '112px' : '200px'};
-        }
-        .grades-table tr:nth-child(even) td:not(.col-total) {
-            background: #F8FAFC;
-        }
-        .grades-table td.col-total {
-            font-weight: 800;
-            color: #1D4ED8;
-            background: #EFF6FF;
-            font-size: ${useTwoCols ? '7.8px' : '9.5px'};
-        }
-        .grades-table td.col-rank span {
-            background: #EEF2FF;
-            color: #3730A3;
-            font-weight: 800;
-            padding: 0.5px 3px;
-            border-radius: 3px;
-            font-size: ${useTwoCols ? '6.8px' : '8.5px'};
-        }
-        .grades-table td.col-apprec {
-            text-align: left;
-            padding-left: 4px;
-            font-size: ${useTwoCols ? '6.6px' : '8px'};
-            color: #475569;
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            max-width: ${useTwoCols ? '68px' : '160px'};
-        }
-        .signatures-row {
-            display: grid;
-            grid-template-columns: repeat(3, 1fr);
-            gap: 6px;
-            margin-top: 6px;
-            padding-top: 4px;
-            border-top: 1px solid #CBD5E1;
-            page-break-inside: avoid;
-            break-inside: avoid;
-        }
-        .sig-box {
-            border: 1px dashed #94A3B8;
-            border-radius: 4px;
-            padding: 3px 6px;
-            height: 34px;
-            font-size: 7.5px;
-            font-weight: 700;
-            color: #475569;
-            display: flex;
-            flex-direction: column;
-            justify-content: space-between;
-        }
-        @media print {
-            body {
-                background: white !important;
-                padding: 0 !important;
-                margin: 0 !important;
-            }
-            .no-print-bar { display: none !important; }
-            .master-doc-container {
-                box-shadow: none !important;
-                border: none !important;
-                margin: 0 !important;
-                padding: 1mm 1.5mm !important;
-                width: 100% !important;
-                max-width: none !important;
-            }
-            .subject-card {
-                box-shadow: none !important;
-                page-break-inside: avoid !important;
-                break-inside: avoid !important;
-            }
-        }
-    </style>
-</head>
-<body>
-    <div class="no-print-bar">
-        <div>
-            <strong style="font-size:13.5px; color:#102A71;">Procès-Verbal des Notes — Classe : ${escapeHtml(chosenClass)} (${escapeHtml(chosenSemester)})</strong>
-            <span style="color:#059669; font-weight:700; font-size:11.5px; margin-left:10px;">✓ Ordre Alphabétique (A-Z) • Format A4 Marge Minimale (Max 2 pages / classe) • ${effectiveSheets.length} Matière(s)</span>
-        </div>
-        <div style="display:flex; gap:10px;">
-            <button type="button" class="btn-action-download" onclick="downloadBulletinsStandalone()">
-                📥 Télécharger HTML
-            </button>
-            <button type="button" class="btn-action-print" onclick="window.print()">
-                🖨️ Imprimer en PDF A4
-            </button>
-        </div>
-    </div>
-
-    <div class="master-doc-container">
-        <!-- EN-TÊTE OFFICIEL COMPACT -->
-        <div class="school-header">
-            <div style="width:48px; text-align:left;">
-                <img src="https://cdn.glitch.global/1c613b14-019c-488a-a856-d55d64d174d0/al-kawthar-international-schools-jeddah-saudi-arabia-modified.png?v=1739565146299" 
-                     alt="Logo Al-Kawthar" class="school-logo-img" 
-                     onerror="this.src='/logo-alkawthar.svg'; this.onerror=null;">
+    let html = `
+        <div class="bulletin-sheet">
+            <div class="school-header">
+                <img src="${logoUrl}" alt="Logo Al-Kawthar" class="school-logo" onerror="this.style.display='none'">
+                <div class="school-header-center">
+                    <h1 class="school-title-fr">ÉCOLES INTERNATIONALES AL-KAWTHAR</h1>
+                    <div class="school-title-ar">مدارس الكوثر العالمية</div>
+                    <div class="doc-subtitle">Bulletin de Notes — ${escapeHtml(sectionLabel)} • ${escapeHtml(semLabel)}</div>
+                </div>
+                <div class="class-badge">${escapeHtml(chosenClass)}</div>
             </div>
-            <div class="school-header-center">
-                <h1 class="school-title-fr">ÉCOLES INTERNATIONALES AL-KAWTHAR — مدارس الكوثر العالمية</h1>
-                <div class="doc-title-badge">PROCÈS-VERBAL &amp; BULLETIN DES NOTES PAR MATIÈRE — CLASSE : ${escapeHtml(chosenClass)}</div>
-                <div class="doc-sub">Année Scolaire 2025 - 2026 — ${semTitle} — Barème : HW /${maxHw} + CW /${maxCw} + Éval /${maxEval} + Exam /${maxExam} = /100</div>
-            </div>
-            <div style="width:80px; text-align:right;">
-                <span class="badge-section-box">
-                    ${escapeHtml(sectionBadge)}
-                </span>
-            </div>
-        </div>
 
-        <!-- GRILLE COMPACTE DES MATIÈRES (2 COLONNES POUR TENIR SUR 2 PAGES A4 MAXIMUM) -->
-        <div class="subjects-grid">
-        ${effectiveSheets.map(sheet => {
+            <div class="subjects-stack">
+    `;
+
+    if (effectiveSheets.length === 0) {
+        html += `<div class="empty-note">Aucune matière notée disponible pour la classe ${escapeHtml(chosenClass)}.</div>`;
+    } else {
+        effectiveSheets.forEach(sheet => {
             const rawStList = Array.isArray(sheet.students) ? sheet.students : [];
-            // Tri alphabétique strict (A -> Z) des noms des élèves
-            const stList = [...rawStList].sort((a, b) => String(a.studentName || '').trim().localeCompare(String(b.studentName || '').trim(), 'fr', { sensitivity: 'base', numeric: true }));
-            const tName = sheet.teacher || '—';
-            return `
-        <div class="subject-card">
-            <div class="subject-card-header">
-                <div><span class="subject-title">${escapeHtml(sheet.subject)}</span></div>
-                <div><strong>Prof :</strong> <strong>${escapeHtml(tName)}</strong></div>
-                <div><strong>Classe :</strong> <span>${escapeHtml(chosenClass)} (${stList.length} él.)</span></div>
-            </div>
+            const stList = [...rawStList].sort((a, b) =>
+                String(a.studentName || '').trim().localeCompare(String(b.studentName || '').trim(), 'fr', { sensitivity: 'base', numeric: true })
+            );
+            const tName = (sheet.teacher && String(sheet.teacher).trim() !== '—') ? String(sheet.teacher).trim() : '';
+            const allowBreakCls = stList.length > 20 ? ' allow-break' : '';
 
-            <table class="grades-table">
-                <thead>
-                    <tr>
-                        <th style="width:18px;">N°</th>
-                        <th class="col-name">Nom &amp; Prénom (A-Z)</th>
-                        <th style="width:28px;">HW<br>/${maxHw}</th>
-                        <th style="width:28px;">CW<br>/${maxCw}</th>
-                        <th style="width:28px;">Éval<br>/${maxEval}</th>
-                        <th style="width:28px;">Exam<br>/${maxExam}</th>
-                        <th style="width:32px; background:#0C2158;">Total<br>/100</th>
-                        <th style="width:24px;">Rg</th>
-                        <th class="col-name" style="width:${useTwoCols ? '68px' : '150px'};">Mention</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    ${stList.map((st, idx) => {
-                        const fmtC = (v) => (v !== '' && v !== null && v !== undefined && Number(v) > 0) ? v : '';
-                        const totC = fmtC(st.total);
-                        return `
-                    <tr>
-                        <td style="font-weight:700; color:#64748B;">${idx + 1}</td>
-                        <td class="col-name">${escapeHtml(st.studentName)}</td>
-                        <td>${fmtC(st.hw)}</td>
-                        <td>${fmtC(st.cw)}</td>
-                        <td>${fmtC(st.evaluation)}</td>
-                        <td>${fmtC(st.examen)}</td>
-                        <td class="col-total">${totC}</td>
-                        <td class="col-rank">${totC && st.rank ? `<span>${st.rank}e</span>` : ''}</td>
-                        <td class="col-apprec">
-                            ${totC ? `<strong>${escapeHtml(st.mention || '')}</strong>${(!useTwoCols && st.appreciation) ? ' — ' + escapeHtml(st.appreciation) : ''}` : ''}
-                        </td>
-                    </tr>
-                    `;
-                    }).join('')}
-                </tbody>
-            </table>
-        </div>
+            html += `
+                <div class="subject-block${allowBreakCls}">
+                    <div class="subject-block-header">
+                        <div class="subject-block-title">${escapeHtml(sheet.subject)}</div>
+                        <div class="subject-block-meta">Classe : ${escapeHtml(chosenClass)} (${stList.length} él.)</div>
+                    </div>
+
+                    <table class="grades-table">
+                        <thead>
+                            <tr>
+                                <th style="width:46px;">N°</th>
+                                <th class="col-left">Nom &amp; Prénom</th>
+                                <th style="width:82px;">HW<br>/${maxHw}</th>
+                                <th style="width:82px;">CW<br>/${maxCw}</th>
+                                <th style="width:88px;">Éval.<br>/${maxEval}</th>
+                                <th style="width:88px;">Exam.<br>/${maxExam}</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${stList.map((st, idx) => `
+                                <tr>
+                                    <td>${idx + 1}</td>
+                                    <td class="col-name">${escapeHtml(st.studentName)}</td>
+                                    <td>${formatCleanEnteredGrade(st.hw)}</td>
+                                    <td>${formatCleanEnteredGrade(st.cw)}</td>
+                                    <td>${formatCleanEnteredGrade(st.evaluation)}</td>
+                                    <td>${formatCleanEnteredGrade(st.examen)}</td>
+                                </tr>
+                            `).join('')}
+                        </tbody>
+                    </table>
+
+                    <div class="prof-signature-bar">
+                        <div class="prof-signature-label">
+                            Professeur : ${tName ? escapeHtml(tName) : '________________________'}
+                        </div>
+                        <div>
+                            <div style="font-size:10.5pt; font-weight:600; color:#475569; margin-bottom:24px;">Signature du professeur :</div>
+                            <div class="prof-signature-line"></div>
+                        </div>
+                    </div>
+                </div>
             `;
-        }).join('')}
-        </div>
-
-        <!-- SIGNATURES ET VALIDATION FINALE -->
-        <div class="signatures-row">
-            <div class="sig-box">
-                <span>Enseignants de la Classe :</span>
-                <span style="font-size:7px; color:#64748B;">Conformité des notes saisies</span>
-            </div>
-            <div class="sig-box">
-                <span>Superviseur Pédagogique :</span>
-                <span style="font-size:7px; color:#64748B;">Visa et validation de conformité</span>
-            </div>
-            <div class="sig-box">
-                <span>Direction des Études :</span>
-                <span style="font-size:7px; color:#64748B;">(Cachet officiel &amp; Signature)</span>
-            </div>
-        </div>
-    </div>
-
-    <script>
-        function downloadBulletinsStandalone() {
-            const blob = new Blob([document.documentElement.outerHTML], { type: 'text/html;charset=utf-8' });
-            const a = document.createElement('a');
-            a.href = URL.createObjectURL(blob);
-            a.download = 'Proces_Verbal_Notes_${chosenClass}_${chosenSemester}.html';
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
-        }
-    </script>
-</body>
-</html>`;
-        return html;
+        });
     }
 
-    // FORMAT SECONDAIRE : Bulletins individuels par élève (Triés par ordre alphabétique A-Z, marges A4 minimales)
+    html += `
+            </div>
+        </div>
+    `;
+    return html;
+}
+
+function buildCleanIndividualStudentSectionHTML(data, chosenClass, chosenSemester, section) {
+    const isPei1 = Boolean(data.isPei1 || String(chosenClass).toUpperCase().includes('PEI1'));
+    const maxCw = data.maxCw || (isPei1 ? 30 : 20);
+    const maxEval = data.maxEval || (isPei1 ? 20 : 30);
+    const maxHw = 20;
+    const maxExam = 30;
+    const semLabel = chosenSemester === 'S1' ? 'Semestre 1' : 'Semestre 2';
+    const sectionLabel = section === 'garcons' ? 'Section Garçons' : (section === 'filles' ? 'Section Filles' : (section === 'primaire' ? 'Section Primaire' : 'Section Maternelle'));
+    const logoUrl = getBulletinLogoUrl();
+
     const students = Array.isArray(data.students)
         ? [...data.students].sort((a, b) => String(a.studentName || '').trim().localeCompare(String(b.studentName || '').trim(), 'fr', { sensitivity: 'base', numeric: true }))
         : [];
-    const stats = data.classStats || {};
 
-    let html = `<!DOCTYPE html>
+    if (students.length === 0) {
+        return `<div class="bulletin-sheet"><div class="empty-note">Aucun élève trouvé pour la classe ${escapeHtml(chosenClass)}.</div></div>`;
+    }
+
+    return students.map(st => {
+        const subjectsList = Array.isArray(st.subjects) ? st.subjects : [];
+        return `
+            <div class="bulletin-sheet student-page">
+                <div>
+                    <div class="school-header">
+                        <img src="${logoUrl}" alt="Logo Al-Kawthar" class="school-logo" onerror="this.style.display='none'">
+                        <div class="school-header-center">
+                            <h1 class="school-title-fr">ÉCOLES INTERNATIONALES AL-KAWTHAR</h1>
+                            <div class="school-title-ar">مدارس الكوثر العالمية</div>
+                            <div class="doc-subtitle">Bulletin Individuel de Notes — ${escapeHtml(semLabel)}</div>
+                        </div>
+                        <div class="class-badge">${escapeHtml(chosenClass)}</div>
+                    </div>
+
+                    <div class="student-banner">
+                        <div><strong>Élève :</strong> ${escapeHtml(st.studentName)}</div>
+                        <div><strong>Classe :</strong> ${escapeHtml(chosenClass)} &nbsp;|&nbsp; ${escapeHtml(sectionLabel)}</div>
+                    </div>
+
+                    <table class="grades-table">
+                        <thead>
+                            <tr>
+                                <th class="col-left">Matière</th>
+                                <th style="width:74px;">HW<br>/${maxHw}</th>
+                                <th style="width:74px;">CW<br>/${maxCw}</th>
+                                <th style="width:78px;">Éval.<br>/${maxEval}</th>
+                                <th style="width:78px;">Exam.<br>/${maxExam}</th>
+                                <th style="width:155px;">Signature du prof</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${subjectsList.map(sub => `
+                                <tr>
+                                    <td class="col-name">${escapeHtml(sub.subject)}</td>
+                                    <td>${formatCleanEnteredGrade(sub.hw)}</td>
+                                    <td>${formatCleanEnteredGrade(sub.cw)}</td>
+                                    <td>${formatCleanEnteredGrade(sub.evaluation)}</td>
+                                    <td>${formatCleanEnteredGrade(sub.examen)}</td>
+                                    <td class="col-sig"></td>
+                                </tr>
+                            `).join('')}
+                        </tbody>
+                    </table>
+                </div>
+
+                <div class="student-footer-signatures">
+                    <div class="footer-sig-box">
+                        <span>Signature des Parents / Tuteur :</span>
+                        <span style="border-bottom:1px solid #64748B; display:block; margin-top:28px;"></span>
+                    </div>
+                    <div class="footer-sig-box">
+                        <span>Visa &amp; Cachet de la Direction :</span>
+                        <span style="border-bottom:1px solid #64748B; display:block; margin-top:28px;"></span>
+                    </div>
+                </div>
+            </div>
+        `;
+    }).join('');
+}
+
+function wrapCleanBulletinDocument(title, subtitle, downloadFilename, bodyContentHTML) {
+    const safeFilename = String(downloadFilename || 'Bulletins_Scolaires_A4.html').replace(/['"\\]/g, '_');
+    return `<!DOCTYPE html>
 <html lang="fr" dir="ltr">
 <head>
     <meta charset="UTF-8">
-    <title>Bulletins Scolaires Individuels A4 - Classe ${escapeHtml(chosenClass)} (${escapeHtml(chosenSemester)})</title>
+    <title>${escapeHtml(title)}</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&family=Amiri:wght@400;700&display=swap" rel="stylesheet">
-    <style>
-        @page {
-            size: A4 portrait;
-            margin: 3mm 4mm;
-        }
-        * { box-sizing: border-box; }
-        body {
-            font-family: 'Poppins', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-            color: #0F172A;
-            background: #F8FAFC;
-            margin: 0;
-            padding: 15px;
-            font-size: 11px;
-            -webkit-print-color-adjust: exact;
-            print-color-adjust: exact;
-        }
-        .no-print-bar {
-            position: sticky;
-            top: 0;
-            z-index: 1000;
-            background: white;
-            padding: 10px 18px;
-            border-radius: 10px;
-            box-shadow: 0 4px 15px rgba(0,0,0,0.1);
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 20px;
-            border: 1px solid #CBD5E1;
-        }
-        .btn-action-print {
-            background: linear-gradient(135deg, #1D4ED8, #2563EB);
-            color: white;
-            border: none;
-            padding: 9px 18px;
-            border-radius: 8px;
-            font-weight: 700;
-            cursor: pointer;
-            display: inline-flex;
-            align-items: center;
-            gap: 6px;
-            font-size: 12px;
-            box-shadow: 0 2px 8px rgba(29,78,216,0.3);
-        }
-        .btn-action-download {
-            background: #059669;
-            color: white;
-            border: none;
-            padding: 9px 18px;
-            border-radius: 8px;
-            font-weight: 700;
-            cursor: pointer;
-            display: inline-flex;
-            align-items: center;
-            gap: 6px;
-            font-size: 12px;
-            box-shadow: 0 2px 8px rgba(5,150,105,0.3);
-        }
-        .bulletin-page {
-            background: white;
-            border: 1.5px solid #CBD5E1;
-            border-radius: 8px;
-            padding: 18px 22px;
-            margin: 0 auto 28px auto;
-            max-width: 210mm;
-            min-height: 290mm;
-            box-shadow: 0 4px 15px rgba(0,0,0,0.06);
-            display: flex;
-            flex-direction: column;
-            justify-content: space-between;
-            page-break-after: always !important;
-            break-after: page !important;
-        }
-        .bulletin-page:last-child {
-            margin-bottom: 0;
-            page-break-after: auto !important;
-            break-after: auto !important;
-        }
-        .school-header {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            border-bottom: 2px solid #1E3A8A;
-            padding-bottom: 10px;
-            margin-bottom: 12px;
-        }
-        .school-header-center {
-            text-align: center;
-            flex: 1;
-        }
-        .school-title-fr {
-            font-size: 15px;
-            font-weight: 800;
-            color: #1E3A8A;
-            margin: 0;
-            letter-spacing: 0.5px;
-        }
-        .school-title-ar {
-            font-family: 'Amiri', serif;
-            font-size: 16px;
-            font-weight: 700;
-            color: #1E3A8A;
-            direction: rtl;
-            margin-top: 2px;
-        }
-        .bulletin-banner {
-            background: linear-gradient(135deg, #F8FAFC, #EEF2FF);
-            border: 1.5px solid #C7D2FE;
-            border-radius: 8px;
-            padding: 8px 14px;
-            margin-bottom: 12px;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-        }
-        .student-name-box {
-            font-size: 14px;
-            font-weight: 800;
-            color: #1E293B;
-        }
-        .student-meta {
-            font-size: 10.5px;
-            color: #475569;
-        }
-        .mention-tag {
-            display: inline-block;
-            background: #2563EB;
-            color: white;
-            font-weight: 700;
-            font-size: 10px;
-            padding: 3px 10px;
-            border-radius: 12px;
-        }
-        .grades-table {
-            width: 100%;
-            border-collapse: collapse;
-            font-size: 10px;
-            margin-bottom: 12px;
-        }
-        .grades-table th {
-            background: #1E3A8A;
-            color: white;
-            font-weight: 700;
-            padding: 6px 8px;
-            border: 1px solid #1E3A8A;
-            text-align: center;
-        }
-        .grades-table th:first-child { text-align: left; }
-        .grades-table td {
-            border: 1px solid #CBD5E1;
-            padding: 5.5px 8px;
-            text-align: center;
-        }
-        .grades-table td:first-child {
-            font-weight: 700;
-            color: #1E293B;
-            text-align: left;
-        }
-        .grades-table td:nth-child(2) {
-            text-align: left;
-            color: #475569;
-            font-size: 9.5px;
-        }
-        .grades-table td.total-col {
-            font-weight: 800;
-            color: #1D4ED8;
-            background: #F0F4FF;
-            font-size: 10.5px;
-        }
-        .grades-table td.apprec-col {
-            text-align: left;
-            font-style: italic;
-            color: #475569;
-            font-size: 9.5px;
-        }
-        .grades-table tr:nth-child(even) td:not(.total-col) {
-            background: #F8FAFC;
-        }
-        .summary-grid {
-            display: grid;
-            grid-template-columns: repeat(4, 1fr);
-            gap: 8px;
-            margin-bottom: 10px;
-        }
-        .summary-card {
-            background: #F8FAFC;
-            border: 1px solid #CBD5E1;
-            border-radius: 6px;
-            padding: 6px 10px;
-            text-align: center;
-        }
-        .summary-card-label {
-            font-size: 9px;
-            font-weight: 700;
-            color: #64748B;
-            text-transform: uppercase;
-        }
-        .summary-card-value {
-            font-size: 13px;
-            font-weight: 800;
-            color: #1E293B;
-            margin-top: 2px;
-        }
-        .signatures-container {
-            display: grid;
-            grid-template-columns: repeat(3, 1fr);
-            gap: 12px;
-            margin-top: 10px;
-            padding-top: 8px;
-            border-top: 1.5px solid #CBD5E1;
-        }
-        .signature-box {
-            border: 1px dashed #94A3B8;
-            border-radius: 6px;
-            padding: 8px;
-            height: 70px;
-            font-size: 9.5px;
-            font-weight: 700;
-            color: #475569;
-            display: flex;
-            flex-direction: column;
-            justify-content: space-between;
-        }
-        @media print {
-            body {
-                background: white !important;
-                padding: 0 !important;
-                margin: 0 !important;
-            }
-            .no-print-bar { display: none !important; }
-            .bulletin-page {
-                box-shadow: none !important;
-                border: none !important;
-                margin: 0 !important;
-                padding: 5mm 6mm !important;
-                width: 100% !important;
-                max-width: none !important;
-                min-height: auto !important;
-                page-break-after: always !important;
-                break-after: page !important;
-            }
-        }
-    </style>
+    <style>${getCleanBulletinA4Styles()}</style>
 </head>
 <body>
     <div class="no-print-bar">
         <div>
-            <strong style="font-size:14px; color:#1E3A8A;">Bulletins Scolaires Individuels A4 — Classe : ${escapeHtml(chosenClass)} (${escapeHtml(chosenSemester)})</strong>
-            <span style="color:#64748B; font-size:12px; margin-left:10px;">${students.length} Élève(s) — ${sectionTitle}</span>
+            <div class="no-print-title">${escapeHtml(title)}</div>
+            <div class="no-print-sub">${escapeHtml(subtitle)}</div>
         </div>
-        <div style="display:flex; gap:10px;">
+        <div class="no-print-actions">
             <button type="button" class="btn-action-download" onclick="downloadBulletinsStandalone()">
-                📥 Télécharger Fichier HTML (A4)
+                Télécharger HTML (A4)
             </button>
             <button type="button" class="btn-action-print" onclick="window.print()">
-                🖨️ Imprimer les Bulletins (A4 PDF)
+                Imprimer / PDF A4
             </button>
         </div>
     </div>
-`;
-
-    students.forEach((st) => {
-        html += `
-        <div class="bulletin-page">
-            <div>
-                <div class="school-header">
-                    <div style="width:70px; text-align:left;">
-                        <img src="/logo-alkawthar.svg" alt="Logo" style="height:55px;" onerror="this.style.display='none'">
-                    </div>
-                    <div class="school-header-center">
-                        <h1 class="school-title-fr">ÉCOLES INTERNATIONALES AL-KAWTHAR</h1>
-                        <div class="school-title-ar">مدارس الكوثر العالمية</div>
-                        <div style="font-size:10.5px; font-weight:700; color:#64748B; margin-top:3px;">
-                            BULLETIN SCOLAIRE OFFICIEL — ${semTitle} (2025-2026)
-                        </div>
-                    </div>
-                    <div style="width:70px; text-align:right;">
-                        <span style="display:inline-block; border:1px solid #1E3A8A; color:#1E3A8A; padding:3px 7px; border-radius:4px; font-weight:800; font-size:10px;">
-                            ${section.toUpperCase()}
-                        </span>
-                    </div>
-                </div>
-
-                <div class="bulletin-banner">
-                    <div>
-                        <div class="student-name-box">
-                            <span style="color:#64748B; font-weight:600; font-size:11.5px;">Élève :</span> ${escapeHtml(st.studentName)}
-                        </div>
-                        <div class="student-meta" style="margin-top:2px;">
-                            Classe : <strong>${escapeHtml(chosenClass)}</strong> | Section : <strong>${sectionTitle}</strong>
-                        </div>
-                    </div>
-                    <div style="text-align:right;">
-                        <div style="font-size:12px; font-weight:800; color:#1E3A8A;">Rang : <strong>${st.rank}e</strong> / ${students.length}</div>
-                        <div style="margin-top:3px;"><span class="mention-tag">${escapeHtml(st.mention)}</span></div>
-                    </div>
-                </div>
-
-                <table class="grades-table">
-                    <thead>
-                        <tr>
-                            <th style="width:140px;">Matière</th>
-                            <th style="width:90px;">Enseignant</th>
-                            <th style="width:55px;">HW (/${maxHw})</th>
-                            <th style="width:55px;">CW (/${maxCw})</th>
-                            <th style="width:55px;">Éval (/${maxEval})</th>
-                            <th style="width:55px;">Exam (/${maxExam})</th>
-                            <th style="width:65px; background:#EEF2FF; color:#1E40AF;">Total (/100)</th>
-                            <th>Appréciation des Enseignants</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-        `;
-
-        (st.subjects || []).forEach(sub => {
-            const fmtC = (v) => (v !== '' && v !== null && v !== undefined && Number(v) > 0) ? v : '';
-            const totC = fmtC(sub.total);
-            html += `
-                <tr>
-                    <td>${escapeHtml(sub.subject)}</td>
-                    <td>${escapeHtml(sub.teacher || '—')}</td>
-                    <td>${fmtC(sub.hw)}</td>
-                    <td>${fmtC(sub.cw)}</td>
-                    <td>${fmtC(sub.evaluation)}</td>
-                    <td>${fmtC(sub.examen)}</td>
-                    <td class="total-col">${totC}</td>
-                    <td class="apprec-col">${totC ? escapeHtml(sub.appreciation || '') : ''}</td>
-                </tr>
-            `;
-        });
-
-        const avgC = (st.generalAverage !== '' && st.generalAverage !== null && st.generalAverage !== undefined && Number(st.generalAverage) > 0) ? `${st.generalAverage} / 100` : '';
-        html += `
-                    </tbody>
-                </table>
-            </div>
-
-            <div>
-                <div class="summary-grid">
-                    <div class="summary-card">
-                        <div class="summary-card-label">Moyenne de l'Élève</div>
-                        <div class="summary-card-value" style="color:#1D4ED8; font-size:15px;">${avgC}</div>
-                    </div>
-                    <div class="summary-card">
-                        <div class="summary-card-label">Moyenne de la Classe</div>
-                        <div class="summary-card-value">${stats.classAverage || '—'} / 100</div>
-                    </div>
-                    <div class="summary-card">
-                        <div class="summary-card-label">Note Max / Min</div>
-                        <div class="summary-card-value" style="font-size:11.5px;">${stats.maxAverage || '—'} / ${stats.minAverage || '—'}</div>
-                    </div>
-                    <div class="summary-card">
-                        <div class="summary-card-label">Décision du Conseil</div>
-                        <div class="summary-card-value" style="font-size:11.5px; color:#059669;">Admis avec Mention</div>
-                    </div>
-                </div>
-
-                <div style="background:#FAF5FF; border:1px solid #E9D5FF; border-radius:6px; padding:7px 10px; font-size:10px; color:#581C87; margin-bottom:10px;">
-                    <strong>Avis de l'Équipe Pédagogique :</strong> ${escapeHtml(st.mention)} — Travail assidu et implication régulière tout au long du semestre.
-                </div>
-
-                <div class="signatures-container">
-                    <div class="signature-box">
-                        Visa du Professeur Principal
-                    </div>
-                    <div class="signature-box">
-                        Signature des Parents / Tuteur
-                    </div>
-                    <div class="signature-box">
-                        Direction de l'Établissement<br>
-                        <span style="font-size:9px; color:#64748B;">(Cachet officiel &amp; Signature)</span>
-                    </div>
-                </div>
-            </div>
-        </div>
-        `;
-    });
-
-    html += `
+    ${bodyContentHTML}
     <script>
         function downloadBulletinsStandalone() {
             const blob = new Blob([document.documentElement.outerHTML], { type: 'text/html;charset=utf-8' });
             const a = document.createElement('a');
             a.href = URL.createObjectURL(blob);
-            a.download = 'Bulletins_Individuels_A4_${chosenClass}_${chosenSemester}.html';
+            a.download = '${safeFilename}';
             document.body.appendChild(a);
             a.click();
             document.body.removeChild(a);
@@ -24687,8 +23925,212 @@ function buildClassBulletinsHTML(data, chosenClass, chosenSemester, section, cho
     </script>
 </body>
 </html>`;
+}
 
-    return html;
+function buildAllSubjectsSinglePageHTML(data, chosenClass, chosenSemester, section) {
+    const bodyHTML = buildCleanSubjectStackedSectionHTML(data, chosenClass, chosenSemester, section, 'all');
+    const filename = `Bulletins_Matieres_A4_${chosenClass}_${chosenSemester}.html`.replace(/[\s\/]+/g, '_');
+    return wrapCleanBulletinDocument(
+        `Bulletins Scolaires A4 — ${chosenClass} (${chosenSemester})`,
+        'Matières empilées • Police 12pt • Notes saisies uniquement • Signatures professeurs',
+        filename,
+        bodyHTML
+    );
+}
+
+function buildClassBulletinsHTML(data, chosenClass, chosenSemester, section, chosenSubject, format) {
+    const semLabel = chosenSemester === 'S1' ? 'Semestre 1' : 'Semestre 2';
+    const isIndividual = (format === 'by_student');
+    const bodyHTML = isIndividual
+        ? buildCleanIndividualStudentSectionHTML(data, chosenClass, chosenSemester, section)
+        : buildCleanSubjectStackedSectionHTML(data, chosenClass, chosenSemester, section, chosenSubject);
+    const filename = `${isIndividual ? 'Bulletins_Individuels' : 'Bulletins_Matieres'}_A4_${chosenClass}_${chosenSemester}.html`.replace(/[\s\/]+/g, '_');
+    return wrapCleanBulletinDocument(
+        `${isIndividual ? 'Bulletins Individuels' : 'Bulletins par Matière'} A4 — ${chosenClass} (${semLabel})`,
+        'Police 12pt • Notes saisies uniquement • Sans moyenne ni mention • Signatures professeurs',
+        filename,
+        bodyHTML
+    );
+}
+
+function triggerBulletinHTMLDownload(htmlContent, filename) {
+    const blob = new Blob([htmlContent], { type: 'text/html;charset=utf-8' });
+    if (typeof saveAs === 'function') {
+        saveAs(blob, filename);
+    } else {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        URL.revokeObjectURL(url);
+        document.body.removeChild(a);
+    }
+}
+
+function presentBulletinOutput(fullHTML, titleText, mode, successAlertMessage) {
+    if (mode === 'download') {
+        triggerBulletinHTMLDownload(fullHTML, lastGeneratedBulletinsFilename);
+        displayAlert(successAlertMessage, false);
+    } else if (mode === 'preview') {
+        const previewModal = document.getElementById('classBulletinsPreviewModal');
+        const previewIframe = document.getElementById('classBulletinsPreviewIframe');
+        const previewTitle = document.getElementById('classBulletinsPreviewTitle');
+        if (previewTitle) previewTitle.textContent = titleText;
+        if (previewModal && previewIframe) {
+            previewModal.style.display = 'flex';
+            const doc = previewIframe.contentDocument || previewIframe.contentWindow.document;
+            doc.open();
+            doc.write(fullHTML);
+            doc.close();
+        }
+    } else {
+        let printWin = null;
+        try {
+            printWin = window.open('', '_blank');
+        } catch (e) {
+            printWin = null;
+        }
+        if (printWin) {
+            printWin.document.write(fullHTML);
+            printWin.document.close();
+            setTimeout(() => {
+                printWin.focus();
+                printWin.print();
+            }, 300);
+        } else {
+            const previewModal = document.getElementById('classBulletinsPreviewModal');
+            const previewIframe = document.getElementById('classBulletinsPreviewIframe');
+            if (previewModal && previewIframe) {
+                previewModal.style.display = 'flex';
+                const doc = previewIframe.contentDocument || previewIframe.contentWindow.document;
+                doc.open();
+                doc.write(fullHTML);
+                doc.close();
+                setTimeout(() => {
+                    try {
+                        previewIframe.contentWindow.focus();
+                        previewIframe.contentWindow.print();
+                    } catch (e) {
+                        console.warn("Iframe print fallback:", e);
+                    }
+                }, 400);
+            }
+        }
+        displayAlert(successAlertMessage, false);
+    }
+}
+
+async function generateAllClassesBulletins(mode = 'download') {
+    const secSelect = document.getElementById('bulletinModalSectionSelect');
+    const classSelect = document.getElementById('bulletinModalClassSelect');
+    const semSelect = document.getElementById('bulletinModalSemesterSelect');
+    const formatSelect = document.getElementById('bulletinModalFormatSelect');
+    const statusEl = document.getElementById('bulletinModalStatus');
+
+    const section = (secSelect?.value || currentSection || 'garcons').trim();
+    const chosenSemester = (semSelect?.value || 'S1').trim();
+    const chosenFormat = (formatSelect?.value || 'by_subject').trim();
+    const isIndividual = (chosenFormat === 'by_student');
+
+    const classList = classSelect
+        ? Array.from(classSelect.options).map(o => o.value).filter(v => v && v !== '__ALL_CLASSES__')
+        : [];
+
+    if (classList.length === 0) {
+        if (statusEl) {
+            statusEl.style.display = 'block';
+            statusEl.style.background = '#FEF2F2';
+            statusEl.style.color = '#991B1B';
+            statusEl.style.border = '1px solid #FECDD3';
+            statusEl.textContent = 'Aucune classe trouvée pour cette section.';
+        }
+        return;
+    }
+
+    if (statusEl) {
+        statusEl.style.display = 'block';
+        statusEl.style.background = '#EFF6FF';
+        statusEl.style.color = '#1D4ED8';
+        statusEl.style.border = '1px solid #BFDBFE';
+        statusEl.innerHTML = `<i class="fas fa-spinner fa-spin"></i> Génération des bulletins pour ${classList.length} classe(s)...`;
+    }
+
+    try {
+        const blocks = [];
+        let includedClasses = 0;
+        let totalStudents = 0;
+
+        for (let i = 0; i < classList.length; i++) {
+            const cls = classList[i];
+            const queryParams = new URLSearchParams({
+                section,
+                classe: cls,
+                semester: chosenSemester
+            });
+            const res = await fetch(`/api/class-bulletins-data?${queryParams.toString()}`);
+            if (!res.ok) continue;
+            const data = await res.json();
+            const clsStudents = Array.isArray(data.students) ? data.students : [];
+            if (clsStudents.length === 0) continue;
+
+            const innerHTML = isIndividual
+                ? buildCleanIndividualStudentSectionHTML(data, cls, chosenSemester, section)
+                : buildCleanSubjectStackedSectionHTML(data, cls, chosenSemester, section, 'all');
+
+            blocks.push(`<div class="bulletin-class-block${includedClasses > 0 ? ' page-break-before' : ''}">${innerHTML}</div>`);
+            includedClasses++;
+            totalStudents += clsStudents.length;
+        }
+
+        if (blocks.length === 0) {
+            if (statusEl) {
+                statusEl.style.background = '#FEF2F2';
+                statusEl.style.color = '#991B1B';
+                statusEl.style.border = '1px solid #FECDD3';
+                statusEl.textContent = 'Aucun élève trouvé pour les classes de cette section.';
+            }
+            return;
+        }
+
+        const semLabel = chosenSemester === 'S1' ? 'Semestre 1' : 'Semestre 2';
+        const sectionLabel = section === 'garcons' ? 'Garçons' : (section === 'filles' ? 'Filles' : (section === 'primaire' ? 'Primaire' : 'Maternelle'));
+        lastGeneratedBulletinsFilename = `Bulletins_Toutes_Classes_${sectionLabel}_A4_${chosenSemester}.html`.replace(/[\s\/]+/g, '_');
+
+        const fullHTML = wrapCleanBulletinDocument(
+            `Bulletins Scolaires A4 — Toutes les classes (${sectionLabel}, ${semLabel})`,
+            `${includedClasses} classe(s) • ${totalStudents} élève(s) • Police 12pt • Notes saisies uniquement`,
+            lastGeneratedBulletinsFilename,
+            blocks.join('\n')
+        );
+        lastGeneratedBulletinsHTML = fullHTML;
+
+        if (statusEl) {
+            statusEl.style.background = '#F0FDF4';
+            statusEl.style.color = '#15803D';
+            statusEl.style.border = '1px solid #BBF7D0';
+            statusEl.innerHTML = `✅ ${includedClasses} classe(s) générée(s) (${totalStudents} élève(s)) en un seul document A4 !`;
+        }
+
+        presentBulletinOutput(
+            fullHTML,
+            `Bulletins A4 — Toutes les classes (${sectionLabel}, ${chosenSemester})`,
+            mode,
+            mode === 'download'
+                ? `Bulletins A4 téléchargés pour les ${includedClasses} classe(s) !`
+                : `Boîte d'impression ouverte pour les ${includedClasses} classe(s) !`
+        );
+    } catch (err) {
+        console.error("Erreur generateAllClassesBulletins:", err);
+        if (statusEl) {
+            statusEl.style.display = 'block';
+            statusEl.style.background = '#FEF2F2';
+            statusEl.style.color = '#991B1B';
+            statusEl.style.border = '1px solid #FECDD3';
+            statusEl.textContent = "Erreur lors de la génération multi-classes : " + err.message;
+        }
+    }
 }
 
 async function generateClassBulletins(mode) {
@@ -24703,6 +24145,10 @@ async function generateClassBulletins(mode) {
     const chosenSemester = (semSelect?.value || 'S1').trim();
     const chosenFormat = (formatSelect?.value || 'by_subject').trim();
 
+    if (chosenClass === '__ALL_CLASSES__') {
+        return generateAllClassesBulletins(mode);
+    }
+
     // Récupérer les matières cochées par l'administrateur
     const selectedSubjects = getSelectedBulletinModalSubjects();
     if (selectedSubjects.length === 0) {
@@ -24711,7 +24157,7 @@ async function generateClassBulletins(mode) {
             statusEl.style.background = '#FEF2F2';
             statusEl.style.color = '#991B1B';
             statusEl.style.border = '1px solid #FECDD3';
-            statusEl.innerHTML = '<i class="fas fa-exclamation-triangle"></i> Veuillez cocher au moins une matière du plan hebdomadaire à inclure dans le bulletin.';
+            statusEl.innerHTML = '<i class="fas fa-exclamation-triangle"></i> Veuillez cocher au moins une matière à inclure dans le bulletin.';
         } else {
             alert("Veuillez sélectionner au moins une matière à inclure dans le bulletin.");
         }
@@ -24754,90 +24200,27 @@ async function generateClassBulletins(mode) {
         const fullHTML = buildClassBulletinsHTML(data, chosenClass, chosenSemester, section, chosenSubject, chosenFormat);
         lastGeneratedBulletinsHTML = fullHTML;
         const subjTag = (selectedSubjects.length === 1) ? `_${selectedSubjects[0]}` : `_${selectedSubjects.length}Matieres`;
-        const prefix = chosenFormat === 'all_subjects_single_page'
-            ? 'Releve_General_Matieres'
-            : (chosenFormat === 'by_subject' ? 'Proces_Verbal_Notes' : 'Bulletins_Scolaires');
+        const prefix = chosenFormat === 'by_student' ? 'Bulletins_Individuels' : 'Bulletins_Matieres';
         lastGeneratedBulletinsFilename = `${prefix}_A4_${chosenClass}${subjTag}_${chosenSemester}.html`.replace(/[\s\/]+/g, '_');
 
         if (statusEl) {
             statusEl.style.background = '#F0FDF4';
             statusEl.style.color = '#15803D';
             statusEl.style.border = '1px solid #BBF7D0';
-            const countLabel = chosenFormat === 'all_subjects_single_page'
-              ? `Relevé Général A4 généré (${selectedSubjects.length} matière(s) sélectionnée(s) sur 1 page A4 pour ${students.length} élèves)`
-              : (chosenFormat === 'by_subject' 
-                ? `${(data.subjectSheets || []).length} fiche(s) de matière générée(s) (${selectedSubjects.length} matière(s) sélectionnée(s))` 
-                : `${students.length} bulletin(s) individuel(s) généré(s) avec ${selectedSubjects.length} matière(s)`);
+            const countLabel = chosenFormat === 'by_student'
+                ? `${students.length} bulletin(s) individuel(s) généré(s) avec ${selectedSubjects.length} matière(s)`
+                : `${(data.subjectSheets || []).length} matière(s) empilée(s) générée(s) pour ${students.length} élève(s)`;
             statusEl.innerHTML = `✅ ${countLabel} pour la classe ${chosenClass} !`;
         }
 
-        if (mode === 'download') {
-            const blob = new Blob([fullHTML], { type: 'text/html;charset=utf-8' });
-            if (typeof saveAs === 'function') {
-                saveAs(blob, lastGeneratedBulletinsFilename);
-            } else {
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement('a');
-                a.href = url;
-                a.download = lastGeneratedBulletinsFilename;
-                document.body.appendChild(a);
-                a.click();
-                URL.revokeObjectURL(url);
-                document.body.removeChild(a);
-            }
-            displayAlert(`Document A4 téléchargé avec succès pour la classe ${chosenClass} !`, false);
-        } else if (mode === 'preview') {
-            const previewModal = document.getElementById('classBulletinsPreviewModal');
-            const previewIframe = document.getElementById('classBulletinsPreviewIframe');
-            const previewTitle = document.getElementById('classBulletinsPreviewTitle');
-            if (previewTitle) {
-                previewTitle.textContent = `${chosenFormat === 'by_subject' ? 'Procès-Verbal par Matière' : 'Bulletins Individuels'} A4 — Classe ${chosenClass} (${chosenSemester})`;
-            }
-            if (previewModal && previewIframe) {
-                previewModal.style.display = 'flex';
-                const doc = previewIframe.contentDocument || previewIframe.contentWindow.document;
-                doc.open();
-                doc.write(fullHTML);
-                doc.close();
-            }
-        } else {
-            // Mode Print
-            let printWin = null;
-            try {
-                printWin = window.open('', '_blank');
-            } catch (e) {
-                printWin = null;
-            }
-
-            if (printWin) {
-                printWin.document.write(fullHTML);
-                printWin.document.close();
-                setTimeout(() => {
-                    printWin.focus();
-                    printWin.print();
-                }, 300);
-            } else {
-                // Fallback direct sur l'aperçu plein écran si popup bloqué
-                const previewModal = document.getElementById('classBulletinsPreviewModal');
-                const previewIframe = document.getElementById('classBulletinsPreviewIframe');
-                if (previewModal && previewIframe) {
-                    previewModal.style.display = 'flex';
-                    const doc = previewIframe.contentDocument || previewIframe.contentWindow.document;
-                    doc.open();
-                    doc.write(fullHTML);
-                    doc.close();
-                    setTimeout(() => {
-                        try {
-                            previewIframe.contentWindow.focus();
-                            previewIframe.contentWindow.print();
-                        } catch (e) {
-                            console.warn("Iframe print fallback:", e);
-                        }
-                    }, 400);
-                }
-            }
-            displayAlert(`Boîte d'impression ouverte pour la classe ${chosenClass} !`, false);
-        }
+        presentBulletinOutput(
+            fullHTML,
+            `${chosenFormat === 'by_student' ? 'Bulletins Individuels' : 'Bulletins par Matière'} A4 — Classe ${chosenClass} (${chosenSemester})`,
+            mode,
+            mode === 'download'
+                ? `Document A4 téléchargé avec succès pour la classe ${chosenClass} !`
+                : `Boîte d'impression ouverte pour la classe ${chosenClass} !`
+        );
     } catch (err) {
         console.error("Erreur generateClassBulletins:", err);
         if (statusEl) {
@@ -24867,19 +24250,7 @@ function executePreviewPrint() {
 
 function executePreviewDownload() {
     if (!lastGeneratedBulletinsHTML) return;
-    const blob = new Blob([lastGeneratedBulletinsHTML], { type: 'text/html;charset=utf-8' });
-    if (typeof saveAs === 'function') {
-        saveAs(blob, lastGeneratedBulletinsFilename);
-    } else {
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = lastGeneratedBulletinsFilename;
-        document.body.appendChild(a);
-        a.click();
-        URL.revokeObjectURL(url);
-        document.body.removeChild(a);
-    }
+    triggerBulletinHTMLDownload(lastGeneratedBulletinsHTML, lastGeneratedBulletinsFilename);
 }
 
 async function adminOpenClassGradesPrintA4(presetClass, presetSemester, presetSubject) {
@@ -24895,6 +24266,7 @@ window.toggleAllBulletinModalSubjects = toggleAllBulletinModalSubjects;
 window.updateBulletinModalSelectedSubjectsCount = updateBulletinModalSelectedSubjectsCount;
 window.getSelectedBulletinModalSubjects = getSelectedBulletinModalSubjects;
 window.generateClassBulletins = generateClassBulletins;
+window.generateAllClassesBulletins = generateAllClassesBulletins;
 window.closeClassBulletinsPreviewModal = closeClassBulletinsPreviewModal;
 window.executePreviewPrint = executePreviewPrint;
 window.executePreviewDownload = executePreviewDownload;
