@@ -23209,12 +23209,12 @@ function getSelectedBulletinModalSubjects() {
 }
 
 const BULLETIN_GRADED_SUBJECTS_BY_CLASS = {
-    PEI1: ['Anglais', 'IS', 'L.L', 'Maths', 'Arabe', 'Design', 'Sciences'],
-    PEI2: ['Anglais', 'Maths', 'Biologie', 'Arabe', 'L.L', 'IS', 'Phys. Chimie', 'Design'],
-    PEI3: ['Anglais', 'Maths', 'Biologie', 'Arabe', 'L.L', 'IS', 'Phys. Chimie', 'Design'],
-    PEI4: ['Anglais', 'Maths', 'Phys. Chimie', 'Arabe', 'L.L', 'IS', 'Biologie', 'Design'],
-    PEI5: ['SNT', 'SES', 'L.L', 'Anglais', 'IS', 'Maths', 'Phys. Chimie', 'Biologie', 'Arabe'],
-    DP2:  ['ES', 'SES', 'Philosophie', 'IS', 'Anglais', 'Maths', 'Biologie', 'Phys. Chimie', 'Arabe']
+    PEI1: ['Anglais', 'IS', 'L.L', 'Maths', 'Arabe', 'Design', 'Sciences', 'EPS', 'ART', 'Musique'],
+    PEI2: ['Anglais', 'Maths', 'Biologie', 'Arabe', 'L.L', 'IS', 'Phys. Chimie', 'Design', 'EPS', 'ART', 'Musique'],
+    PEI3: ['Anglais', 'Maths', 'Biologie', 'Arabe', 'L.L', 'IS', 'Phys. Chimie', 'Design', 'EPS', 'ART', 'Musique'],
+    PEI4: ['Anglais', 'Maths', 'Phys. Chimie', 'Arabe', 'L.L', 'IS', 'Biologie', 'Design', 'EPS', 'ART'],
+    PEI5: ['SNT', 'SES', 'L.L', 'Anglais', 'IS', 'Maths', 'Phys. Chimie', 'Biologie', 'Arabe', 'EPS', 'ART'],
+    DP2:  ['ES', 'SES', 'Philosophie', 'IS', 'Anglais', 'Maths', 'Biologie', 'Phys. Chimie', 'Arabe', 'EPS', 'ART']
 };
 
 function getBulletinGradedSubjectsForClass(classe) {

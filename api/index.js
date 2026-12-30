@@ -15864,12 +15864,12 @@ app.get('/api/teacher-assignments', async (req, res) => {
 // Les autres matières ne disposent pas de notes et sont exclues des bulletins.
 // ============================================================================
 const BULLETIN_GRADED_SUBJECTS_BY_CLASS = {
-  PEI1: ['Anglais', 'IS', 'L.L', 'Maths', 'Arabe', 'Design', 'Sciences'],
-  PEI2: ['Anglais', 'Maths', 'Biologie', 'Arabe', 'L.L', 'IS', 'Phys. Chimie', 'Design'],
-  PEI3: ['Anglais', 'Maths', 'Biologie', 'Arabe', 'L.L', 'IS', 'Phys. Chimie', 'Design'],
-  PEI4: ['Anglais', 'Maths', 'Phys. Chimie', 'Arabe', 'L.L', 'IS', 'Biologie', 'Design'],
-  PEI5: ['SNT', 'SES', 'L.L', 'Anglais', 'IS', 'Maths', 'Phys. Chimie', 'Biologie', 'Arabe'],
-  DP2:  ['ES', 'SES', 'Philosophie', 'IS', 'Anglais', 'Maths', 'Biologie', 'Phys. Chimie', 'Arabe']
+  PEI1: ['Anglais', 'IS', 'L.L', 'Maths', 'Arabe', 'Design', 'Sciences', 'EPS', 'ART', 'Musique'],
+  PEI2: ['Anglais', 'Maths', 'Biologie', 'Arabe', 'L.L', 'IS', 'Phys. Chimie', 'Design', 'EPS', 'ART', 'Musique'],
+  PEI3: ['Anglais', 'Maths', 'Biologie', 'Arabe', 'L.L', 'IS', 'Phys. Chimie', 'Design', 'EPS', 'ART', 'Musique'],
+  PEI4: ['Anglais', 'Maths', 'Phys. Chimie', 'Arabe', 'L.L', 'IS', 'Biologie', 'Design', 'EPS', 'ART'],
+  PEI5: ['SNT', 'SES', 'L.L', 'Anglais', 'IS', 'Maths', 'Phys. Chimie', 'Biologie', 'Arabe', 'EPS', 'ART'],
+  DP2:  ['ES', 'SES', 'Philosophie', 'IS', 'Anglais', 'Maths', 'Biologie', 'Phys. Chimie', 'Arabe', 'EPS', 'ART']
 };
 
 const BULLETIN_SUBJECT_ALIASES = {
@@ -15885,7 +15885,10 @@ const BULLETIN_SUBJECT_ALIASES = {
   'Phys. Chimie': ['physchimie', 'physiquechimie', 'physique', 'chimie', 'physics', 'chemistry', 'spc', 'pc', 'الفيزياءوالكيمياء', 'فيزياءوكيمياء', 'فيزياء', 'الفيزياء', 'كيمياء', 'الكيمياء', 'علومفيزيائيه', 'العلومالفيزيائيه'],
   'SNT': ['snt', 'sciencesnumeriquesettechnologie', 'sciencesnumeriques', 'العلومالرقميهوالتقنيه', 'علومرقميهوتقنيه', 'العلومالرقميه', 'علومرقميه'],
   'SES': ['ses', 'scienceseconomiquesetsociales', 'scienceseconomiques', 'العلومالاقتصاديهوالاجتماعيه', 'علومقتصاديهواجتماعيه', 'العلوماقتصاديهوالاجتماعيه', 'علوماقتصاديهواجتماعيه'],
-  'ES': ['es', 'enseignementscientifique', 'التعليمالعلمي', 'تعليمعلمي']
+  'ES': ['es', 'enseignementscientifique', 'التعليمالعلمي', 'تعليمعلمي'],
+  'EPS': ['eps', 'sport', 'pe', 'educationphysique', 'educationphysiqueetsportive', 'physicaleducation', 'sports', 'التربيهالبدنيه', 'تربيهبدنيه', 'الرياضه', 'رياضه', 'بدنيه'],
+  'ART': ['art', 'arts', 'artsplastiques', 'artplastique', 'visualarts', 'visualart', 'artsappliques', 'dessin', 'الفنون', 'فنون', 'فنونبصريه', 'الفنونالبصريه', 'التربيهالفنيه', 'تربيهفنيه', 'رسم', 'الرسم'],
+  'Musique': ['musique', 'music', 'educationmusicale', 'farah', 'الموسيقي', 'موسيقي', 'فرح', 'التربيهالموسيقيه', 'تربيهموسيقيه']
 };
 
 function normalizeBulletinSubjectStr(s) {
