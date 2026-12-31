@@ -1340,7 +1340,7 @@ class InMemoryCollection {
       this._notifyChange();
       return { modifiedCount: 1, matchedCount: 1 };
     } else if (options.upsert) {
-      const newItem = { _id: filter._id || filter.endpoint || filter.week || String(Date.now()) };
+      const newItem = { _id: filter._id || filter.endpoint || filter.week || `${Date.now()}_${Math.random().toString(36).slice(2, 10)}` };
       for (const [k, v] of Object.entries(filter)) {
         if (!k.startsWith('$') && (typeof v !== 'object' || v === null)) {
           newItem[k] = v;
@@ -1588,33 +1588,50 @@ class InMemoryDb {
     }
   }
 
+  async flushToDisk() {
+    if (IS_CLOUDFLARE_WORKER) return;
+    if (this._saveTimer) {
+      clearTimeout(this._saveTimer);
+      this._saveTimer = null;
+    }
+    if (this._isWriting) {
+      this._pendingWrite = true;
+      await new Promise(resolve => setTimeout(resolve, 60));
+      if (this._isWriting) return;
+    }
+    this._isWriting = true;
+    try {
+      const dir = path.dirname(DB_LOCAL_FILE);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      const obj = {};
+      for (const [colName, col] of this.collections.entries()) {
+        obj[colName] = col.items || [];
+      }
+      const payload = JSON.stringify(obj);
+      const tmpFile = `${DB_LOCAL_FILE}.tmp`;
+      try {
+        await fs.promises.writeFile(tmpFile, payload, 'utf8');
+        await fs.promises.rename(tmpFile, DB_LOCAL_FILE);
+      } catch (renameErr) {
+        await fs.promises.writeFile(DB_LOCAL_FILE, payload, 'utf8');
+      }
+    } catch (e) {
+      console.warn('Note: flushToDisk local_db.json:', e.message);
+    } finally {
+      this._isWriting = false;
+      if (this._pendingWrite) {
+        this._pendingWrite = false;
+        this.saveToDisk();
+      }
+    }
+  }
+
   saveToDisk() {
     if (IS_CLOUDFLARE_WORKER) return;
     if (this._saveTimer) clearTimeout(this._saveTimer);
-    this._saveTimer = setTimeout(async () => {
-      if (this._isWriting) {
-        this._pendingWrite = true;
-        return;
-      }
-      this._isWriting = true;
-      try {
-        const dir = path.dirname(DB_LOCAL_FILE);
-        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-        const obj = {};
-        for (const [colName, col] of this.collections.entries()) {
-          obj[colName] = col.items || [];
-        }
-        await fs.promises.writeFile(DB_LOCAL_FILE, JSON.stringify(obj), 'utf8');
-      } catch (e) {
-        console.warn('Note: saveToDisk local_db.json:', e.message);
-      } finally {
-        this._isWriting = false;
-        if (this._pendingWrite) {
-          this._pendingWrite = false;
-          this.saveToDisk();
-        }
-      }
-    }, 1500);
+    this._saveTimer = setTimeout(() => {
+      this.flushToDisk();
+    }, 500);
   }
 
   collection(name) {
@@ -15443,18 +15460,28 @@ app.get('/api/student-grades-data', async (req, res) => {
     // Toujours trier les élèves par ordre alphabétique (A -> Z)
     classStudents.sort((a, b) => String(a.name || '').trim().localeCompare(String(b.name || '').trim(), 'fr', { sensitivity: 'base', numeric: true }));
 
-    // 2. Récupérer les notes déjà enregistrées pour cette classe, matière et semestre
+    // 2. Récupérer les notes déjà enregistrées pour cette classe, matière et semestre (les plus récentes en premier)
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+
+    const sectionNorm = String(section || 'garcons').trim().toLowerCase();
     const semClean = String(semester || '1').trim();
-    const semNum = semClean.replace(/^s/i, '');
-    const semesterVariants = [semClean, semNum, `S${semNum}`, `Semestre ${semNum}`];
-    const query = { section, semester: { $in: semesterVariants } };
+    const semNum = semClean.replace(/^s(emestre\s*)?/i, '').trim();
+    const semesterVariants = Array.from(new Set([semClean, semNum, `S${semNum}`, `Semestre ${semNum}`].filter(Boolean)));
+    const sectionVariants = Array.from(new Set([section, sectionNorm].filter(Boolean)));
+    const query = { section: { $in: sectionVariants }, semester: { $in: semesterVariants } };
     const rawExistingGrades = await db.collection('studentGrades').find(query).toArray();
-    const existingGrades = rawExistingGrades.filter(g => {
-      const classOk = g.classe === classe || isClassMatchServer(g.classe, classe);
-      if (!classOk) return false;
-      if (!subject) return true;
-      return doesSubjectMatchBulletinEntry(g.subject, subject);
-    });
+    const existingGrades = rawExistingGrades
+      .filter(g => {
+        const secOk = String(g.section || '').trim().toLowerCase() === sectionNorm;
+        if (!secOk) return false;
+        const classOk = g.classe === classe || isClassMatchServer(g.classe, classe);
+        if (!classOk) return false;
+        if (!subject) return true;
+        return doesSubjectMatchBulletinEntry(g.subject, subject);
+      })
+      .sort((a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime());
 
     // 3. Récupérer toutes les évaluations cumulées de la section (indépendance stricte + auto-validation 2 semaines)
     const evalSectionFilter = section === 'garcons'
@@ -15527,20 +15554,22 @@ app.get('/api/student-grades-data', async (req, res) => {
       const saved = existingGrades.find(g => normalizeStudentName(g.studentName || '') === normStName);
 
       const hasEvalActivity = effectiveEvals.length > 0;
-      const hw = (saved && saved.hw !== undefined && saved.hw !== null && saved.hw !== '' && Number(saved.hw) > 0)
+      const isSavedNum = (v) => v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v)) && Number(v) >= 0;
+      const hw = (saved && isSavedNum(saved.hw))
         ? Math.round(Number(saved.hw))
-        : (hasEvalActivity && autoHw > 0 ? autoHw : '');
-      const cw = (saved && saved.cw !== undefined && saved.cw !== null && saved.cw !== '' && Number(saved.cw) > 0)
+        : (hasEvalActivity && autoHw >= 0 ? autoHw : '');
+      const cw = (saved && isSavedNum(saved.cw))
         ? Math.round(Number(saved.cw))
-        : (hasEvalActivity && autoCw > 0 ? autoCw : '');
-      const evaluation = (saved && saved.evaluation !== undefined && saved.evaluation !== null && saved.evaluation !== '' && Number(saved.evaluation) > 0)
+        : (hasEvalActivity && autoCw >= 0 ? autoCw : '');
+      const evaluation = (saved && isSavedNum(saved.evaluation))
         ? Number(saved.evaluation)
         : '';
-      const examen = (saved && saved.examen !== undefined && saved.examen !== null && saved.examen !== '' && Number(saved.examen) > 0)
+      const examen = (saved && isSavedNum(saved.examen))
         ? Number(saved.examen)
         : '';
+      const hasAnyGrade = hw !== '' || cw !== '' || evaluation !== '' || examen !== '';
       const rawSum = Math.round((Number(hw) || 0) + (Number(cw) || 0) + (Number(evaluation) || 0) + (Number(examen) || 0));
-      const total = rawSum > 0 ? rawSum : '';
+      const total = hasAnyGrade ? rawSum : '';
 
       return {
         studentName: stName,
@@ -16042,15 +16071,22 @@ app.get('/api/class-bulletins-data', async (req, res) => {
       }
     }
 
-    // 4. Récupérer toutes les notes enregistrées pour cette classe et ce semestre
+    // 4. Récupérer toutes les notes enregistrées pour cette classe et ce semestre (les plus récentes en premier)
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+
+    const sectionNormBulletin = String(section || 'garcons').trim().toLowerCase();
     const semClean = String(semester || '1').trim();
-    const semNum = semClean.replace(/^s/i, '');
-    const semesterVariants = [semClean, semNum, `S${semNum}`, `Semestre ${semNum}`];
+    const semNum = semClean.replace(/^s(emestre\s*)?/i, '').trim();
+    const semesterVariants = Array.from(new Set([semClean, semNum, `S${semNum}`, `Semestre ${semNum}`].filter(Boolean)));
     const allClassGrades = await db.collection('studentGrades').find({
-      section,
+      section: { $in: Array.from(new Set([section, sectionNormBulletin].filter(Boolean))) },
       semester: { $in: semesterVariants }
     }).toArray();
-    const savedGrades = allClassGrades.filter(g => g.classe === classe || isClassMatchServer(g.classe, classe));
+    const savedGrades = allClassGrades
+      .filter(g => String(g.section || '').trim().toLowerCase() === sectionNormBulletin && (g.classe === classe || isClassMatchServer(g.classe, classe)))
+      .sort((a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime());
 
     // 5. Récupérer les évaluations de la section + auto-validation des devoirs > 2 semaines (10/10 et Fait)
     const evalSectionFilter = section === 'garcons'
@@ -16133,21 +16169,23 @@ app.get('/api/class-bulletins-data', async (req, res) => {
         }
       }
 
-      const hw = (saved && saved.hw !== undefined && saved.hw !== null && saved.hw !== '' && Number(saved.hw) > 0)
+      const isSavedGradeNum = (v) => v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v)) && Number(v) >= 0;
+      const hw = (saved && isSavedGradeNum(saved.hw))
         ? Math.round(Number(saved.hw))
         : computedHw;
-      const cw = (saved && saved.cw !== undefined && saved.cw !== null && saved.cw !== '' && Number(saved.cw) > 0)
+      const cw = (saved && isSavedGradeNum(saved.cw))
         ? Math.round(Number(saved.cw))
         : computedCw;
-      const evaluation = (saved && saved.evaluation !== undefined && saved.evaluation !== null && saved.evaluation !== '' && Number(saved.evaluation) > 0)
+      const evaluation = (saved && isSavedGradeNum(saved.evaluation))
         ? Number(saved.evaluation)
         : '';
-      const examen = (saved && saved.examen !== undefined && saved.examen !== null && saved.examen !== '' && Number(saved.examen) > 0)
+      const examen = (saved && isSavedGradeNum(saved.examen))
         ? Number(saved.examen)
         : '';
 
+      const hasAnySavedGrade = hw !== '' || cw !== '' || evaluation !== '' || examen !== '';
       const rawTotal = Math.round((Number(hw) || 0) + (Number(cw) || 0) + (Number(evaluation) || 0) + (Number(examen) || 0));
-      const totalSubj = rawTotal > 0 ? rawTotal : '';
+      const totalSubj = hasAnySavedGrade ? rawTotal : '';
 
       let appreciation = '';
       let mention = '';
@@ -16312,18 +16350,31 @@ app.get('/api/class-bulletins-data', async (req, res) => {
 
 app.get('/api/student-grades', async (req, res) => {
   try {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+
     const { section, classe, subject, semester } = req.query;
     const db = await connectToDatabase();
     const query = {};
-    if (section) query.section = section;
-    if (classe) query.classe = classe;
-    if (subject) query.subject = subject;
+    if (section) {
+      const secNorm = String(section).trim().toLowerCase();
+      query.section = { $in: Array.from(new Set([section, secNorm].filter(Boolean))) };
+    }
     if (semester) {
       const semClean = String(semester).trim();
-      const semNum = semClean.replace(/^s/i, '');
-      query.semester = { $in: [semClean, semNum, `S${semNum}`, `Semestre ${semNum}`] };
+      const semNum = semClean.replace(/^s(emestre\s*)?/i, '').trim();
+      query.semester = { $in: Array.from(new Set([semClean, semNum, `S${semNum}`, `Semestre ${semNum}`].filter(Boolean))) };
     }
-    const grades = await db.collection('studentGrades').find(query).toArray();
+    const rawGrades = await db.collection('studentGrades').find(query).toArray();
+    const grades = rawGrades
+      .filter(g => {
+        if (section && String(g.section || '').trim().toLowerCase() !== String(section).trim().toLowerCase()) return false;
+        if (classe && !(g.classe === classe || isClassMatchServer(g.classe, classe))) return false;
+        if (subject && !doesSubjectMatchBulletinEntry(g.subject, subject)) return false;
+        return true;
+      })
+      .sort((a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime());
     res.json({ grades });
   } catch (error) {
     console.error('Erreur GET /api/student-grades:', error);
@@ -16333,64 +16384,131 @@ app.get('/api/student-grades', async (req, res) => {
 
 app.post('/api/student-grades', async (req, res) => {
   try {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     const { section, classe, subject, teacher, semester, studentGrades } = req.body;
     if (!section || !classe || !subject || !semester || !Array.isArray(studentGrades)) {
-      return res.status(400).json({ message: 'Paramètres manquants ou invalides.' });
+      return res.status(400).json({ success: false, message: 'Paramètres manquants ou invalides.' });
     }
+    const sectionNorm = String(section).trim().toLowerCase();
+    const cleanClasse = String(classe).trim();
+    const cleanSubject = String(subject).trim();
+    const semClean = String(semester).trim();
+    const semNum = semClean.replace(/^s(emestre\s*)?/i, '').trim();
+    const semCanon = (semNum === '1' || semNum === '2') ? `S${semNum}` : semClean;
+    const semesterVariants = Array.from(new Set([semClean, semNum, semCanon, `S${semNum}`, `Semestre ${semNum}`].filter(Boolean)));
+    const sectionVariants = Array.from(new Set([section, sectionNorm].filter(Boolean)));
+
     const db = await connectToDatabase();
     const col = db.collection('studentGrades');
-    const now = new Date();
+    const nowIso = new Date().toISOString();
 
     const parseGradeOrNull = (val) => {
       if (val === '' || val === null || val === undefined) return null;
-      const num = Number(val);
-      if (isNaN(num) || num === 0) return null;
+      const normalized = String(val).replace(',', '.').trim();
+      if (normalized === '') return null;
+      const num = Number(normalized);
+      if (!Number.isFinite(num) || num < 0) return null;
       return num;
     };
 
+    // Charger les entrées existantes correspondantes pour mettre à jour sans créer de doublons fantômes
+    const existingCandidates = await col.find({
+      section: { $in: sectionVariants },
+      semester: { $in: semesterVariants }
+    }).toArray();
+    const existingMatching = existingCandidates
+      .filter(g => {
+        if (String(g.section || '').trim().toLowerCase() !== sectionNorm) return false;
+        if (!(g.classe === cleanClasse || isClassMatchServer(g.classe, cleanClasse))) return false;
+        return doesSubjectMatchBulletinEntry(g.subject, cleanSubject);
+      })
+      .sort((a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime());
+
     const gradeOps = [];
-    const nowIso = now.toISOString();
+    let savedCount = 0;
+
     for (const sg of studentGrades) {
-      const studentName = sg.studentName;
+      const studentName = String(sg?.studentName || '').trim();
       if (!studentName) continue;
-      const hwParsed = parseGradeOrNull(sg.hw);
-      const cwParsed = parseGradeOrNull(sg.cw);
+      const normName = normalizeStudentName(studentName);
+
+      const hwRaw = parseGradeOrNull(sg.hw);
+      const cwRaw = parseGradeOrNull(sg.cw);
+      const hwParsed = hwRaw === null ? null : Math.round(hwRaw);
+      const cwParsed = cwRaw === null ? null : Math.round(cwRaw);
       const evalParsed = parseGradeOrNull(sg.evaluation);
       const examParsed = parseGradeOrNull(sg.examen);
-      const sumVal = Math.round((hwParsed || 0) + (cwParsed || 0) + (evalParsed || 0) + (examParsed || 0));
-      const totalParsed = sumVal > 0 ? sumVal : null;
 
-      gradeOps.push({
-        updateOne: {
-          filter: { section, classe, subject, semester, studentName },
-          update: {
-            $set: {
-              section,
-              classe,
-              subject,
-              semester,
-              studentName,
-              teacher: teacher || '',
-              hw: hwParsed,
-              cw: cwParsed,
-              evaluation: evalParsed,
-              examen: examParsed,
-              total: totalParsed,
-              updatedAt: nowIso
-            }
-          },
-          upsert: true
+      const hasAnyGrade = hwParsed !== null || cwParsed !== null || evalParsed !== null || examParsed !== null;
+      const sumVal = Math.round((hwParsed ?? 0) + (cwParsed ?? 0) + (evalParsed ?? 0) + (examParsed ?? 0));
+      const totalParsed = hasAnyGrade ? sumVal : null;
+
+      const docFields = {
+        section: sectionNorm,
+        classe: cleanClasse,
+        subject: cleanSubject,
+        semester: semCanon,
+        studentName,
+        teacher: String(teacher || '').trim(),
+        hw: hwParsed,
+        cw: cwParsed,
+        evaluation: evalParsed,
+        examen: examParsed,
+        total: totalParsed,
+        updatedAt: nowIso
+      };
+
+      const matchingDocs = existingMatching.filter(g => normalizeStudentName(g.studentName || '') === normName);
+      if (matchingDocs.length > 0) {
+        const primaryDoc = matchingDocs[0];
+        gradeOps.push({
+          updateOne: {
+            filter: { _id: primaryDoc._id },
+            update: { $set: docFields },
+            upsert: false
+          }
+        });
+        for (let i = 1; i < matchingDocs.length; i++) {
+          if (matchingDocs[i]._id !== undefined && matchingDocs[i]._id !== primaryDoc._id) {
+            gradeOps.push({
+              deleteOne: { filter: { _id: matchingDocs[i]._id } }
+            });
+          }
         }
-      });
+      } else {
+        gradeOps.push({
+          updateOne: {
+            filter: { section: sectionNorm, classe: cleanClasse, subject: cleanSubject, semester: semCanon, studentName },
+            update: { $set: docFields },
+            upsert: true
+          }
+        });
+      }
+      savedCount++;
     }
+
     if (gradeOps.length > 0) {
       await col.bulkWrite(gradeOps);
     }
-    invalidateSectionCaches(section);
-    res.json({ success: true, message: 'Notes enregistrées avec succès.' });
+
+    if (typeof db.flushToDisk === 'function') {
+      await db.flushToDisk();
+    } else if (typeof db.saveToDisk === 'function') {
+      db.saveToDisk();
+    }
+    invalidateSectionCaches(sectionNorm);
+    res.json({
+      success: true,
+      message: `Notes enregistrées avec succès (${savedCount} élève(s)).`,
+      savedCount,
+      section: sectionNorm,
+      classe: cleanClasse,
+      subject: cleanSubject,
+      semester: semCanon
+    });
   } catch (error) {
     console.error('Erreur POST /api/student-grades:', error);
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ success: false, message: error.message, error: error.message });
   }
 });
 

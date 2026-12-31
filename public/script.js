@@ -22788,7 +22788,9 @@ async function renderTeacherGradesTable(forceRefresh = false) {
 
     try {
         if (!data) {
-            const res = await fetch(`/api/student-grades-data?section=${encodeURIComponent(section)}&classe=${encodeURIComponent(classe)}&subject=${encodeURIComponent(subject)}&semester=${encodeURIComponent(semester)}`);
+            const res = await fetch(`/api/student-grades-data?section=${encodeURIComponent(section)}&classe=${encodeURIComponent(classe)}&subject=${encodeURIComponent(subject)}&semester=${encodeURIComponent(semester)}&_t=${Date.now()}`, {
+                cache: 'no-store'
+            });
             if (!res.ok) throw new Error("Erreur serveur lors de la récupération des notes");
             data = await res.json();
             if (window._gradesDataCache) {
@@ -22872,7 +22874,7 @@ async function renderTeacherGradesTable(forceRefresh = false) {
             const fmtInputVal = (v) => {
                 if (v === '' || v === null || v === undefined) return '';
                 const n = Number(v);
-                if (!Number.isFinite(n) || n <= 0) return '';
+                if (!Number.isFinite(n) || n < 0) return '';
                 return String(n);
             };
             const hwVal = fmtInputVal(st.hw);
@@ -22881,7 +22883,7 @@ async function renderTeacherGradesTable(forceRefresh = false) {
             const examVal = fmtInputVal(st.examen);
             const rawSum = Math.round((Number(hwVal) || 0) + (Number(cwVal) || 0) + (Number(evalVal) || 0) + (Number(examVal) || 0));
             const hasAnyGrade = Boolean(hwVal !== '' || cwVal !== '' || evalVal !== '' || examVal !== '');
-            const totalVal = (hasAnyGrade && rawSum > 0) ? rawSum : '';
+            const totalVal = hasAnyGrade ? rawSum : '';
 
             const totalBadgeColor = totalVal === '' ? '#94A3B8' : (totalVal >= 80 ? '#10B981' : (totalVal >= 60 ? '#2563EB' : (totalVal >= 50 ? '#F59E0B' : '#EF4444')));
             const rowBg = idx % 2 === 0 ? '#FFFFFF' : '#F8FAFC';
@@ -22942,18 +22944,21 @@ async function renderTeacherGradesTable(forceRefresh = false) {
 function recalcStudentRowTotal(inputEl, maxHw, maxCw, maxEval, maxExam) {
     const tr = inputEl.closest('tr');
     if (!tr) return;
-    const hwStr = (tr.querySelector('.grade-input-hw')?.value || '').trim();
-    const cwStr = (tr.querySelector('.grade-input-cw')?.value || '').trim();
-    const evalStr = (tr.querySelector('.grade-input-eval')?.value || '').trim();
-    const examStr = (tr.querySelector('.grade-input-exam')?.value || '').trim();
-    const hw = Math.round(parseFloat(hwStr) || 0);
-    const cw = Math.round(parseFloat(cwStr) || 0);
-    const evaluation = parseFloat(evalStr) || 0;
-    const examen = parseFloat(examStr) || 0;
-    const total = Math.min(100, Math.max(0, Math.round(hw + cw + evaluation + examen)));
+    const parseVal = (raw) => {
+        const cleaned = String(raw ?? '').replace(',', '.').trim();
+        if (cleaned === '') return null;
+        const n = parseFloat(cleaned);
+        return Number.isFinite(n) && n >= 0 ? n : null;
+    };
+    const hwVal = parseVal(tr.querySelector('.grade-input-hw')?.value);
+    const cwVal = parseVal(tr.querySelector('.grade-input-cw')?.value);
+    const evalVal = parseVal(tr.querySelector('.grade-input-eval')?.value);
+    const examVal = parseVal(tr.querySelector('.grade-input-exam')?.value);
+    const hasAny = hwVal !== null || cwVal !== null || evalVal !== null || examVal !== null;
+    const total = Math.min(100, Math.max(0, Math.round((hwVal !== null ? Math.round(hwVal) : 0) + (cwVal !== null ? Math.round(cwVal) : 0) + (evalVal || 0) + (examVal || 0))));
     const totalCell = tr.querySelector('.grade-cell-total');
     if (totalCell) {
-        if (total <= 0) {
+        if (!hasAny) {
             totalCell.textContent = '';
             totalCell.style.display = 'none';
         } else {
@@ -22970,45 +22975,64 @@ async function saveTeacherGradesData() {
     const subjSelect = document.getElementById('gradeFilterSubjectSelect');
     const semSelect = document.getElementById('gradeFilterSemesterSelect');
     const statusEl = document.getElementById('gradesSaveStatus');
+    const saveBtn = document.querySelector('#teacherGradesTableWrapper button.success-button');
     if (!classSelect || !subjSelect || !semSelect) return;
 
-    const classe = classSelect.value;
-    const subject = subjSelect.value;
-    const semester = semSelect.value;
-    const section = currentSection || 'garcons';
+    const classe = String(classSelect.value || '').trim();
+    const subject = String(subjSelect.value || '').trim();
+    const semester = String(semSelect.value || '').trim();
+    const section = String(currentSection || 'garcons').trim().toLowerCase();
     const teacher = loggedInTeacherTable || loggedInUser || 'Enseignant';
 
+    if (!classe || !subject || !semester) {
+        if (statusEl) statusEl.innerHTML = '<span style="color:#EF4444;"><i class="fas fa-exclamation-triangle"></i> Veuillez sélectionner une classe, une matière et un semestre.</span>';
+        return;
+    }
+
+    const parseGradeInput = (raw, isInteger = false) => {
+        const cleaned = String(raw ?? '').replace(',', '.').trim();
+        if (cleaned === '') return '';
+        const num = parseFloat(cleaned);
+        if (!Number.isFinite(num) || num < 0) return '';
+        return isInteger ? Math.round(num) : num;
+    };
+
     const rows = document.querySelectorAll('tr[data-student-row]');
+    if (!rows || rows.length === 0) {
+        if (statusEl) statusEl.innerHTML = '<span style="color:#EF4444;"><i class="fas fa-exclamation-triangle"></i> Aucun élève à enregistrer.</span>';
+        return;
+    }
+
     const studentGrades = [];
-
     rows.forEach(tr => {
-        const studentName = tr.getAttribute('data-student-row');
-        const hwRaw = (tr.querySelector('.grade-input-hw')?.value || '').trim();
-        const cwRaw = (tr.querySelector('.grade-input-cw')?.value || '').trim();
-        const evalRaw = (tr.querySelector('.grade-input-eval')?.value || '').trim();
-        const examRaw = (tr.querySelector('.grade-input-exam')?.value || '').trim();
+        const studentName = String(tr.getAttribute('data-student-row') || '').trim();
+        if (!studentName) return;
 
-        const hwNum = Math.round(parseFloat(hwRaw) || 0);
-        const cwNum = Math.round(parseFloat(cwRaw) || 0);
-        const evalNum = parseFloat(evalRaw) || 0;
-        const examNum = parseFloat(examRaw) || 0;
-        const totalNum = Math.round(hwNum + cwNum + evalNum + examNum);
+        const hwVal = parseGradeInput(tr.querySelector('.grade-input-hw')?.value, true);
+        const cwVal = parseGradeInput(tr.querySelector('.grade-input-cw')?.value, true);
+        const evalVal = parseGradeInput(tr.querySelector('.grade-input-eval')?.value, false);
+        const examVal = parseGradeInput(tr.querySelector('.grade-input-exam')?.value, false);
+
+        const hasAny = hwVal !== '' || cwVal !== '' || evalVal !== '' || examVal !== '';
+        const totalNum = Math.round((Number(hwVal) || 0) + (Number(cwVal) || 0) + (Number(evalVal) || 0) + (Number(examVal) || 0));
 
         studentGrades.push({
             studentName,
-            hw: hwNum > 0 ? hwNum : '',
-            cw: cwNum > 0 ? cwNum : '',
-            evaluation: evalNum > 0 ? evalNum : '',
-            examen: examNum > 0 ? examNum : '',
-            total: totalNum > 0 ? totalNum : ''
+            hw: hwVal,
+            cw: cwVal,
+            evaluation: evalVal,
+            examen: examVal,
+            total: hasAny ? totalNum : ''
         });
     });
 
+    if (saveBtn) saveBtn.disabled = true;
     if (statusEl) statusEl.innerHTML = '<span style="color:#2563EB;"><i class="fas fa-spinner fa-spin"></i> Enregistrement en cours...</span>';
 
     try {
         const res = await fetch('/api/student-grades', {
             method: 'POST',
+            cache: 'no-store',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 section,
@@ -23019,21 +23043,40 @@ async function saveTeacherGradesData() {
                 studentGrades
             })
         });
-        const result = await res.json();
+        let result = {};
+        try {
+            result = await res.json();
+        } catch (parseErr) {
+            throw new Error(`Réponse serveur invalide (HTTP ${res.status})`);
+        }
         if (res.ok && result.success) {
             if (window._gradesDataCache) {
-                window._gradesDataCache.delete(`${section}|||${classe}|||${subject}|||${semester}`);
+                const targetPrefix = `${section}|||`;
+                for (const key of Array.from(window._gradesDataCache.keys())) {
+                    if (key === `${section}|||${classe}|||${subject}|||${semester}` || (key.startsWith(targetPrefix) && key.includes(`|||${semester}`))) {
+                        window._gradesDataCache.delete(key);
+                    }
+                }
             }
-            if (statusEl) statusEl.innerHTML = '<span style="color:#10B981;"><i class="fas fa-check-circle"></i> Notes enregistrées avec succès !</span>';
-            showToastNotification("Notes enregistrées avec succès !", "success");
-            setTimeout(() => { if (statusEl) statusEl.innerHTML = ''; }, 4000);
+            // Recharger immédiatement depuis le serveur pour confirmer la persistance réelle
+            await renderTeacherGradesTable(true);
+            const refreshedStatus = document.getElementById('gradesSaveStatus');
+            const okMsg = `Notes enregistrées et vérifiées (${result.savedCount ?? studentGrades.length} élève(s)) !`;
+            if (refreshedStatus) {
+                refreshedStatus.innerHTML = `<span style="color:#10B981;"><i class="fas fa-check-circle"></i> ${escapeHtml(okMsg)}</span>`;
+                setTimeout(() => { if (refreshedStatus) refreshedStatus.innerHTML = ''; }, 5000);
+            }
+            showToastNotification(okMsg, "success");
         } else {
-            throw new Error(result.message || "Erreur lors de l'enregistrement");
+            throw new Error(result.message || result.error || "Erreur lors de l'enregistrement");
         }
     } catch (err) {
         console.error("Erreur saveTeacherGradesData:", err);
-        if (statusEl) statusEl.innerHTML = `<span style="color:#EF4444;"><i class="fas fa-times-circle"></i> Erreur: ${err.message}</span>`;
+        if (statusEl) statusEl.innerHTML = `<span style="color:#EF4444;"><i class="fas fa-times-circle"></i> Erreur: ${escapeHtml(err.message)}</span>`;
         showToastNotification("Erreur: " + err.message, "error");
+    } finally {
+        const currentSaveBtn = document.querySelector('#teacherGradesTableWrapper button.success-button');
+        if (currentSaveBtn) currentSaveBtn.disabled = false;
     }
 }
 
@@ -23730,7 +23773,7 @@ function getBulletinLogoUrl() {
 function formatCleanEnteredGrade(val) {
     if (val === '' || val === null || val === undefined) return '';
     const num = Number(val);
-    if (!Number.isFinite(num) || num <= 0) return '';
+    if (!Number.isFinite(num) || num < 0) return '';
     return String(num);
 }
 
